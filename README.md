@@ -1,6 +1,3 @@
-# README.md
-
-```markdown
 # gourdongui
 
 Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** π(x) mediante una implementación de los algoritmos combinatorios de Lehmer / Meissel-Lehmer, con soporte de aritmética de precisión arbitraria (GMP), checkpoints reanudables y persistencia de sesiones.
@@ -385,16 +382,3 @@ También puedes usar el texto de **CC0 1.0 Universal** si lo prefieres; ambos so
 **Practical limits**: exact up to `x < 2⁶⁴`; comfortable up to `x ≈ 10¹¹` (seconds); `10¹⁵–10¹⁶` thrashes the `φ` cache and is not practical. Above `2⁶⁴`, falls back to the Riemann `R(x)` approximation (~0.1 % error).
 
 **License**: public domain (Unlicense).
-```
-
----
-
-## 🔍 Notas sobre el README
-
-- **Idioma**: español como principal (coherente con tu desarrollo y el nombre del repo), con un **resumen en inglés** al final para visitantes internacionales.
-- **Honestidad sobre el algoritmo**: el README dice explícitamente que la implementación actual es **Lehmer**, no Gourdon completo. Es importante para no decepcionar a quien llegue buscando el algoritmo de Xavier Gourdon.
-- **Secciones que quizá quieras rellenar**:
-  - La **captura** (`📸 Captura`): añade una imagen real de la GUI.
-  - Los **enlaces** de issues: ya apuntan a tu repo.
-  - Si añades un `LICENSE` file, el bloque de la Unlicense ya está listo para copiar.
-- **Si prefieres el README en inglés**: dímelo y te lo reescribo completo. También puedo adaptarlo para que sea más corto (versión "minimal") o para que incluya badges de GitHub Actions si montas CI.
