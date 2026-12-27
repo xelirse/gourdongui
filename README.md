@@ -9,7 +9,7 @@ Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** π(x)
 
 ## 📸 Captura
 
-*(Añadir captura de la ventana aquí cuando esté disponible)*
+![Ventana de gourdongui](screenshots/2026-12-27_18-00.png)
 
 ---
 
