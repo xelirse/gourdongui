@@ -34,6 +34,7 @@ typedef struct {
     uint64_t i;
     uint64_t sum;
     uint64_t phi_ops;
+    double   progress;   /* 0.20 + 0.80*(i-a)/(b-a) al momento del checkpoint */
 } GourdonCheckpoint;
 
 void gourdon_pi_bigint(const mpz_t x, mpz_t result,

@@ -542,108 +542,119 @@ static uint64_t pi_rec(LehmerCtx *ctx, uint64_t x)
 
 static uint64_t lehmer_pi(LehmerCtx *ctx, uint64_t x, int top_level)
 {
-	if (x <= ctx->sieve_limit) return pi_bsearch(ctx, x);
-	if (check_controls(ctx)) return 0u;
+    if (x <= ctx->sieve_limit) return pi_bsearch(ctx, x);
+    if (check_controls(ctx)) return 0u;
 
-	uint64_t root2 = isqrt_u64(x);
-	uint64_t root3 = icbrt_u64(x);
-	uint64_t root4 = isqrt_u64(root2);
+    uint64_t root2 = isqrt_u64(x);
+    uint64_t root3 = icbrt_u64(x);
+    uint64_t root4 = isqrt_u64(root2);
 
-	uint64_t a = pi_rec(ctx, root4);
-	uint64_t b = pi_rec(ctx, root2);
-	uint64_t c = pi_rec(ctx, root3);
+    uint64_t a = pi_rec(ctx, root4);
+    uint64_t b = pi_rec(ctx, root2);
+    uint64_t c = pi_rec(ctx, root3);
 
-	uint64_t sum;
-	uint64_t i_start = a;
-	int      resumed = 0;
+    uint64_t sum;
+    uint64_t i_start = a;
+    int      resumed = 0;
 
-	if (top_level && ctx->resume_active) {
-		int ok = (ctx->resume_i >= a && ctx->resume_i < b);
-		if (ok) {
-			sum          = ctx->resume_sum;
-			i_start      = ctx->resume_i;
-			ctx->phi_ops = ctx->resume_phi_ops;
-			atomic_store(&g_phi_ops, ctx->resume_phi_ops);
-			resumed      = 1;
-			LOG_INFO("Resumiendo bucle en i=%llu (phi_ops=%llu)",
-					 (unsigned long long)i_start,
-					 (unsigned long long)ctx->phi_ops);
-		}
-		ctx->resume_active = 0;
-	}
+    if (top_level && ctx->resume_active) {
+        int ok = (ctx->resume_i >= a && ctx->resume_i < b);
+        if (ok) {
+            sum          = ctx->resume_sum;
+            i_start      = ctx->resume_i;
+            ctx->phi_ops = ctx->resume_phi_ops;
+            atomic_store(&g_phi_ops, ctx->resume_phi_ops);
+            resumed      = 1;
 
-	if (!resumed) {
-		if (top_level) atomic_store(&g_phase, PHASE_PHI);
+            /* Fijar *progress inmediatamente segun la posicion del resume */
+            uint64_t r = (b > a) ? (b - a) : 0u;
+            if (ctx->progress && r > 0 && i_start >= a) {
+                double frac = (double)(i_start - a) / (double)r;
+                *(ctx->progress) = 0.20 + 0.80 * frac;
+            }
 
-		ctx->phi_is_top_level = top_level;
-		sum = phi_compute_iter(ctx, x, (uint32_t)a);
-		ctx->phi_is_top_level = 0;
+            LOG_INFO("Resumiendo bucle en i=%llu (phi_ops=%llu)",
+                     (unsigned long long)i_start,
+                     (unsigned long long)ctx->phi_ops);
+        }
+        ctx->resume_active = 0;
+    }
 
-		if (ctx->cancelled) return 0u;
+    if (!resumed) {
+        if (top_level) atomic_store(&g_phase, PHASE_PHI);
 
-		if (top_level) atomic_store(&g_phase, PHASE_LOOP);
+        ctx->phi_is_top_level = top_level;
+        sum = phi_compute_iter(ctx, x, (uint32_t)a);
+        ctx->phi_is_top_level = 0;
 
-		if (b >= a) {
-			if (b + a >= 2u) sum += ((b + a - 2u) * (b - a + 1u)) / 2u;
-			else if (sum >= 1u) sum -= 1u;
-		}
-	} else {
-		if (top_level) atomic_store(&g_phase, PHASE_LOOP);
-	}
+        if (ctx->cancelled) return 0u;
 
-	uint64_t range = (b > a) ? (b - a) : 0u;
-	uint64_t phi_at_loop_start = ctx->phi_ops;
+        if (top_level) atomic_store(&g_phase, PHASE_LOOP);
 
-	if (top_level) {
-		atomic_store(&g_phi_ops_at_loop, phi_at_loop_start);
-		atomic_store(&g_loop_total, (uint32_t)range);
-		atomic_store(&g_loop_done, (uint32_t)(i_start - a));
-	}
+        if (b >= a) {
+            if (b + a >= 2u) sum += ((b + a - 2u) * (b - a + 1u)) / 2u;
+            else if (sum >= 1u) sum -= 1u;
+        }
+    } else {
+        if (top_level) atomic_store(&g_phase, PHASE_LOOP);
+    }
 
-	for (uint64_t i = i_start; i < b; ++i) {
-		if (check_controls(ctx)) return 0u;
+    uint64_t range = (b > a) ? (b - a) : 0u;
+    uint64_t phi_at_loop_start = ctx->phi_ops;
 
-		if (top_level) {
-			pthread_mutex_lock(&g_cp_mutex);
-			g_cp.valid   = 1;
-			g_cp.x       = x;
-			g_cp.i       = i;
-			g_cp.sum     = sum;
-			g_cp.phi_ops = ctx->phi_ops;
-			pthread_mutex_unlock(&g_cp_mutex);
-		}
+    if (top_level) {
+        atomic_store(&g_phi_ops_at_loop, phi_at_loop_start);
+        atomic_store(&g_loop_total, (uint32_t)range);
+        atomic_store(&g_loop_done, (uint32_t)(i_start - a));
+    }
 
-		uint64_t w = x / ctx->primes[i];
-		sum -= pi_rec(ctx, w);
+    for (uint64_t i = i_start; i < b; ++i) {
+        if (check_controls(ctx)) return 0u;
 
-		if (i < c) {
-			uint64_t lim = pi_rec(ctx, isqrt_u64(w));
-			for (uint64_t j = i; j < lim; ++j) {
-				if (check_controls(ctx)) return 0u;
-				sum -= pi_rec(ctx, w / ctx->primes[j]) - j;
-			}
-		}
+        if (top_level) {
+            pthread_mutex_lock(&g_cp_mutex);
+            g_cp.valid    = 1;
+            g_cp.x        = x;
+            g_cp.i        = i;
+            g_cp.sum      = sum;
+            g_cp.phi_ops  = ctx->phi_ops;
+            if (range > 0)
+                g_cp.progress = 0.20 + 0.80 *
+                    ((double)(i - a) / (double)range);
+            pthread_mutex_unlock(&g_cp_mutex);
+        }
 
-		if (top_level) {
-			uint32_t done = (uint32_t)(i - a + 1u);
-			atomic_store(&g_loop_done, done);
+        uint64_t w = x / ctx->primes[i];
+        sum -= pi_rec(ctx, w);
 
-			uint64_t cur = ctx->phi_ops;
-			uint64_t delta = cur - phi_at_loop_start;
-			if (done > 0 && range > 0 && delta <= UINT64_MAX / range) {
-				uint64_t est = phi_at_loop_start + (delta / done) * range;
-				atomic_store(&g_phi_ops_est, est);
-			}
+        if (i < c) {
+            uint64_t lim = pi_rec(ctx, isqrt_u64(w));
+            for (uint64_t j = i; j < lim; ++j) {
+                if (check_controls(ctx)) return 0u;
+                sum -= pi_rec(ctx, w / ctx->primes[j]) - j;
+            }
+        }
 
-			if (ctx->progress && ((i - a) & 0x3Fu) == 0u && range > 0u) {
-				double frac = (double)(i - a) / (double)range;
-				*(ctx->progress) = 0.20 + 0.80 * frac;
-			}
-		}
-	}
+        if (top_level) {
+            uint32_t done = (uint32_t)(i - a + 1u);
+            atomic_store(&g_loop_done, done);
 
-	if (top_level) atomic_store(&g_phi_ops, ctx->phi_ops);
-	return sum;
+            uint64_t cur   = ctx->phi_ops;
+            uint64_t delta = cur - phi_at_loop_start;
+            if (done > 0 && range > 0 && delta <= UINT64_MAX / range) {
+                uint64_t est = phi_at_loop_start + (delta / done) * range;
+                atomic_store(&g_phi_ops_est, est);
+            }
+
+            if (ctx->progress && ((i - a) & 0x3Fu) == 0u && range > 0u) {
+                double frac = (double)(i - a) / (double)range;
+                *(ctx->progress) = 0.20 + 0.80 * frac;
+            }
+        }
+    }
+
+    if (top_level) atomic_store(&g_phi_ops, ctx->phi_ops);
+    return sum;
 }
 
 /* ============================================================================
@@ -725,19 +736,16 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
                        double *progress, atomic_bool *paused,
                        atomic_bool *running)
 {
-    if (progress) *progress = 0.0;
     if (!x || !result) return;
 
     /* ------------------------------------------------------------------ */
-    /* 1. Reset de globals                                                 */
+    /* 1. Reset de globals que NO dependen de resume                       */
     /* ------------------------------------------------------------------ */
     atomic_store(&g_phase, PHASE_IDLE);
-    atomic_store(&g_phi_ops, 0u);
     atomic_store(&g_phi_ops_est, 0u);
     atomic_store(&g_phi_ops_at_loop, 0u);
     atomic_store(&g_loop_total, 0u);
     atomic_store(&g_loop_done, 0u);
-    atomic_store(&g_log_x, 0.0);
     atomic_store(&g_snap_requested, 0);
     atomic_store(&g_snap_ready, 0);
 
@@ -757,6 +765,8 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
         LOG_WARN("%s",
             "x excede uint64_t; usando aproximacion R(x)");
         atomic_store(&g_phase, PHASE_APPROX);
+        atomic_store(&g_phi_ops, 0u);
+        atomic_store(&g_log_x, 0.0);
         approximate_pi_gmp(x, result);
         atomic_store(&g_phase, PHASE_DONE);
         if (progress) *progress = 1.0;
@@ -764,16 +774,68 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
     }
 
     if (x64 < 2u) {
+        atomic_store(&g_phi_ops, 0u);
+        atomic_store(&g_log_x, 0.0);
         atomic_store(&g_phase, PHASE_DONE);
         if (progress) *progress = 1.0;
         return;
     }
 
-    /* ln(x) para el display "ln(x) - ln(phi_ops)". */
     atomic_store_explicit(&g_log_x, log((double)x64), memory_order_relaxed);
 
     /* ------------------------------------------------------------------ */
-    /* 3. Avisos graduales                                                 */
+    /* 3. PEEK: detectar resume antes de resetear nada                     */
+    /* ------------------------------------------------------------------ */
+    int      peek_resume  = 0;
+    int      peek_is_phi  = 0;
+    uint64_t peek_phi_ops = 0;
+    uint64_t peek_i       = 0;
+
+    {
+        ensure_phi_buffers();
+        pthread_mutex_lock(&g_cp_mutex);
+        if (g_resume_cp.valid && g_resume_cp.x == x64) {
+            peek_resume  = 1;
+            peek_phi_ops = g_resume_cp.phi_ops;
+            peek_i       = g_resume_cp.i;
+        } else if (g_phi_resume_cp && g_phi_resume_cp->valid &&
+                   g_phi_resume_cp->x_top == x64) {
+            peek_resume  = 1;
+            peek_is_phi  = 1;
+            peek_phi_ops = g_phi_resume_cp->phi_ops;
+        }
+        pthread_mutex_unlock(&g_cp_mutex);
+    }
+
+    if (!peek_resume) {
+        if (progress) *progress = 0.0;
+    } else if (progress) {
+        /* Si el progress que trae la sesion es sospechosamente 1.0
+         * (bug viejo: se guardaba 1.0 al cancelar), estimar con PNT
+         * para no mostrar 100% durante los 4s de setup. */
+        double cur = *progress;
+        if (cur >= 0.999 || cur <= 0.0) {
+            if (peek_is_phi) {
+                *progress = 0.15;
+            } else if (peek_i > 0) {
+                double xd = (double)x64;
+                double r2 = sqrt(xd);
+                double r4 = sqrt(r2);
+                double b_e = (r2 > 2.0) ? r2 / log(r2) : 2.0;
+                double a_e = (r4 > 2.0) ? r4 / log(r4) : 1.0;
+                double den = b_e - a_e;
+                double frac = (den > 1.0)
+                    ? ((double)peek_i - a_e) / den : 0.0;
+                if (frac < 0.0) frac = 0.0;
+                if (frac > 1.0) frac = 1.0;
+                *progress = 0.20 + 0.80 * frac;
+            }
+        }
+    }
+    atomic_store(&g_phi_ops, peek_phi_ops);
+
+    /* ------------------------------------------------------------------ */
+    /* 4. Avisos graduales                                                 */
     /* ------------------------------------------------------------------ */
     if (x64 > WARN_X_DAYS) {
         LOG_WARN("x = %llu > 10^16: puede tardar dias o fallar por memoria",
@@ -790,7 +852,7 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
     }
 
     /* ------------------------------------------------------------------ */
-    /* 4. Tamiz                                                            */
+    /* 5. Tamiz                                                            */
     /* ------------------------------------------------------------------ */
     atomic_store(&g_phase, PHASE_SIEVE);
 
@@ -813,7 +875,7 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
     ctx.sieve_limit = sqrtx;
 
     /* ------------------------------------------------------------------ */
-    /* 5. Pila de phi dimensionada a a_est + 2                             */
+    /* 6. Pila de phi dimensionada a a_est + 2                             */
     /* ------------------------------------------------------------------ */
     {
         uint64_t r2 = isqrt_u64(x64);
@@ -823,7 +885,8 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
         if (cap > GOURDON_PHI_STACK_MAX) cap = GOURDON_PHI_STACK_MAX;
         if (cap < 4u) cap = 4u;
 
-        ctx.phi_stack = (GourdonPhiFrame *)calloc(cap, sizeof(GourdonPhiFrame));
+        ctx.phi_stack = (GourdonPhiFrame *)calloc(cap,
+                                                  sizeof(GourdonPhiFrame));
         ctx.phi_stack_cap = (int)cap;
         if (!ctx.phi_stack) {
             LOG_WARN("%s",
@@ -837,7 +900,7 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
     }
 
     /* ------------------------------------------------------------------ */
-    /* 6. Caches + tabla phi                                               */
+    /* 7. Caches + tabla phi                                               */
     /* ------------------------------------------------------------------ */
     atomic_store(&g_phase, PHASE_PHI_TABLE);
 
@@ -858,16 +921,13 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
         LOG_WARN("%s", "phi_table_build fallo; continuamos sin tabla");
     }
 
-    if (progress) *progress = 0.15;
+    /* Solo marcar 15% si es un calculo nuevo. En resume, mantener el
+     * progress que traia la sesion (o la estimacion PNT de arriba). */
+    if (!peek_resume && progress) *progress = 0.15;
 
     /* ------------------------------------------------------------------ */
-    /* 7. Consumir checkpoints                                             */
+    /* 8. Consumir checkpoints                                             */
     /* ------------------------------------------------------------------ */
-    /* Prioridad:
-     *   a) checkpoint de bucle (mas reciente: phi ya termino)
-     *   b) checkpoint de phi (pila de recursion de phi_compute)
-     *   c) nada -> empezar de cero
-     */
     {
         int resume_from_loop = 0;
 
@@ -895,7 +955,8 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
                 g_phi_resume_cp->depth <= ctx.phi_stack_cap) {
 
                 memcpy(ctx.phi_stack, g_phi_resume_cp->frames,
-                       (size_t)g_phi_resume_cp->depth * sizeof(GourdonPhiFrame));
+                       (size_t)g_phi_resume_cp->depth *
+                       sizeof(GourdonPhiFrame));
                 ctx.phi_stack_top     = g_phi_resume_cp->depth;
                 ctx.phi_reg           = g_phi_resume_cp->reg;
                 ctx.phi_ops           = g_phi_resume_cp->phi_ops;
@@ -913,32 +974,29 @@ void gourdon_pi_bigint(const mpz_t x, mpz_t result,
     }
 
     /* ------------------------------------------------------------------ */
-    /* 8. Ejecutar Lehmer                                                  */
+    /* 9. Ejecutar Lehmer                                                  */
     /* ------------------------------------------------------------------ */
     atomic_store(&g_phase, PHASE_ABC);
 
     uint64_t val = lehmer_pi(&ctx, x64, 1);
 
     /* ------------------------------------------------------------------ */
-    /* 9. Publicar resultado                                               */
+    /* 10. Publicar resultado                                              */
     /* ------------------------------------------------------------------ */
     if (!ctx.cancelled) {
         mpz_import(result, 1u, -1, sizeof(uint64_t), 0, 0, &val);
-        /* Calculo completo: los checkpoints live ya no sirven para reanudar. */
         gourdon_checkpoint_clear_live();
         gourdon_phi_checkpoint_clear_live();
+
+        /* FIX: solo marcar 100% si el calculo NO fue cancelado.
+         * Antes se hacia incondicionalmente y guardaba progress=1 al
+         * cancelar (con checkpoint a medias). */
+        if (progress) *progress = 1.0;
     }
-    /* Si fue cancelado, se preservan g_cp y g_phi_cp para que S guarde
-     * exactamente el estado al que se llego. */
 
     atomic_store(&g_phi_ops, ctx.phi_ops);
-
     atomic_store(&g_phase, ctx.cancelled ? PHASE_CANCEL : PHASE_DONE);
-    if (progress) *progress = 1.0;
 
-    /* ------------------------------------------------------------------ */
-    /* 10. Cleanup                                                         */
-    /* ------------------------------------------------------------------ */
 cleanup:
     free(ctx.primes);
     free(ctx.lehmer_cache);
@@ -947,7 +1005,6 @@ cleanup:
     free(ctx.phi_stack);
     atomic_store(&g_snap_requested, 0);
 }
-
 int gourdon_has_resume_for_x(const mpz_t x)
 {
     uint64_t x64 = 0u;

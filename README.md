@@ -21,16 +21,22 @@ Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** π(x)
 - **Interfaz gráfica** con SDL2 + SDL2_ttf:
   - Campo de texto para `x` (solo dígitos, hasta 47).
   - Barra de progreso con **4 decimales**.
-  - Estadísticas en vivo: fase actual, `φ_ops`, estimación y **`ln(x) − ln(φ_ops)`** a 5 decimales.
-  - **Ciclo de predicción de 4 s**: muestrea `ln(x) − ln(φ)` en t = 1, 2, 3 s, ajusta una parábola y predice las fechas para `⌊v⌋`, `⌊v⌋−1`, `⌊v⌋−2` y `4`, mostrando también `ln(t_prev) − ln(t_cur)` entre fechas consecutivas.
+  - Estadísticas en vivo: fase actual, `φ_ops`, estimación y **`ln(x) − ln(φ_ops)`** a 7 decimales.
+  - **Ciclo de predicción de 4 s**:
+    - Muestrea `ln(x) − ln(φ)` al cruzar t = 1, 2 y 3 s.
+    - Al inicio del segundo 4 (3ª muestra) ajusta una **parábola** por diferencias divididas y predice las fechas para `⌊v⌋`, `⌊v⌋−1`, `⌊v⌋−2` y `4`.
+    - Mantiene **4 arrays circulares de tamaño 15** (solo en memoria, no se serializan): `T0 − now`, `T1 − T0`, `T2 − T1`, `T3 − T2`. La predicción final ancla en `T0` (dinámico) y suma el **promedio de los últimos 15** de cada array para `T1`, `T2`, `T3`. Con menos de 3 muestras cae a polinomio puro.
+    - Las fechas solo se actualizan **al inicio del segundo 4** de cada ciclo; el resto del tiempo permanecen congeladas.
+    - Cada fila muestra `T=<target>  <YYYY-MM-DD HH:MM:SS>  Faltan X A Y M Z D HH:MM:SS` (countdown vivo desde el instante actual).
 - **Pausa / reanudación** cooperativa (Space) sin bloquear la UI.
 - **Cancelación** limpia (L durante un cálculo → cancela y carga la sesión).
 - **Sesiones persistentes en JSON**:
   - Guardado **atómico** (`.tmp` + `rename`).
-  - Checkpoint del **bucle principal** de Lehmer (reanudable).
+  - Checkpoint del **bucle principal** de Lehmer (reanudable), incluyendo el `progress` exacto al momento del checkpoint.
   - Checkpoint de la **pila de recursión** de `φ(x, a)` (reanudable, ~30 KB típicos).
   - **Backup horario** automático durante el cálculo activo.
-- **Tiempo activo acumulado** (`HH:MM:SS`), que **no cuenta** mientras está pausado y se conserva al reanudar.
+  - Al cargar, el progreso restaurado se muestra de inmediato (sin saltos a 0 % ni a 100 %); si el checkpoint del bucle es más reciente que el de `φ`, tiene prioridad.
+- **Tiempo activo acumulado** (`HH:MM:SS`), que **no cuenta** mientras está pausado y se conserva al reanudar. Se muestra en la línea de estado y bajo el resultado.
 - **Icono de ventana** generado embebido (BMP 16×16) con la letra π en gradiente amarillo → cyan sobre fondo transparente.
 - **Dependencias mínimas y vendorizadas**: `libbf` (BigFloat) y `cJSON` propios incluidos en `third_party/`.
 
@@ -217,7 +223,8 @@ Ejemplo de una sesión guardada a mitad de `φ(x, a)`:
         "x": "1234567890123456",
         "i": "15678",
         "sum": "9876543210",
-        "phi_ops": "4186112"
+        "phi_ops": "4186112",
+        "progress": 0.593338
     },
     "phi_checkpoint": {
         "valid": 1,
@@ -234,10 +241,11 @@ Ejemplo de una sesión guardada a mitad de `φ(x, a)`:
 }
 ```
 
-- **`checkpoint`**: checkpoint del bucle principal (más reciente). Si está presente, tiene prioridad sobre `phi_checkpoint` al reanudar.
-- **`phi_checkpoint`**: pila de recursión de `φ(x, a)` serializada. Tamaño típico: **~30 KB** para `x ≈ 10¹⁶`, **~2.5 KB** para `x ≈ 10¹¹`.
+- **`checkpoint`**: checkpoint del bucle principal (más reciente). Si está presente, tiene prioridad sobre `phi_checkpoint` al reanudar. Incluye **`progress`** (fracción `0.20 + 0.80·(i−a)/(b−a)` al momento del checkpoint), que se restaura tal cual al cargar. Si una sesión antigua no tiene este campo y el `progress` de nivel superior es 1.0 (bug de versiones previas), se estima con el PNT para no mostrar 100 % durante el setup.
+- **`phi_checkpoint`**: pila de recursión de `φ(x, a)` serializada. Tamaño típico: **~30 KB** para `x ≈ 10¹⁶`, **~2.5 KB** para `x ≈ 10¹¹`. Incluye `phi_ops` para restaurar el display `ln(x) − ln(φ_ops)`.
 - **`elapsed_sec`**: tiempo activo acumulado (pausa no cuenta). Se restaura al cargar.
 - **`last_backup_sec`**: `elapsed_sec` en el último backup horario.
+- Los **arrays de promediado** de la predicción viven solo en memoria (`static` en `input_field.c`) y no se serializan.
 
 ### Backups horarios
 
@@ -286,6 +294,8 @@ Instala el binario y la fuente `DejaVuSans.ttf` en `$PREFIX/share/gourdongui/fon
 - **Un solo cálculo a la vez**: el hilo de cálculo es único; no hay paralelismo multinúcleo.
 - **Sin `Escape`**: la cancelación se hace con `L` (que cancela y carga) o cerrando la ventana. `Space` pausa, no cancela.
 - **Fuente**: `assets/fonts/DejaVuSans.ttf` debe existir; si falta, la app arranca pero no dibuja texto.
+- **Predicción y pausa**: si se pausa a mitad de un ciclo, el countdown `Faltan ...` sigue avanzando con wall time mientras `φ_ops` no; los tiempos se corrigen en el siguiente `compute_and_freeze`.
+- **Arrays de promediado**: no persistentes. Al reiniciar el proceso o editar `x`, se reinician vacíos.
 
 ---
 
@@ -372,13 +382,20 @@ También puedes usar el texto de **CC0 1.0 Universal** si lo prefieres; ambos so
 
 - GMP-backed big integers (up to 47 decimal digits).
 - Custom bigfloat (64-bit mantissa) and JSON parser (`third_party/`).
-- Live progress bar (4 decimals), phase indicator, `φ_ops` counter, and `ln(x) − ln(φ_ops)` diagnostic.
-- 4-second prediction cycle: samples the diagnostic at t = 1, 2, 3 s, fits a parabola, and predicts timestamps for `⌊v⌋`, `⌊v⌋−1`, `⌊v⌋−2`, and `4`.
-- Pause/resume (Space), cancel-and-load (L), save (S), start/resume (Enter).
-- Resumable JSON sessions with **loop checkpoint** (main Lehmer loop) and **phi checkpoint** (explicit recursion stack for `φ(x, a)`, ~30 KB typical).
+- Live progress bar (4 decimals), phase indicator, `φ_ops` counter, and `ln(x) − ln(φ_ops)` diagnostic (7 decimals).
+- 4-second prediction cycle:
+  - Samples `ln(x) − ln(φ)` at t = 1, 2, 3 s.
+  - At the start of second 4, fits a parabola via divided differences and predicts timestamps for `⌊v⌋`, `⌊v⌋−1`, `⌊v⌋−2`, and `4`.
+  - Maintains 4 in-memory circular arrays of size 15 (`T0−now`, `T1−T0`, `T2−T1`, `T3−T2`); the final prediction anchors at `T0` and adds the average of the last 15 values of each array for `T1..T3`. Falls back to pure polynomial when fewer than 3 samples exist.
+  - Dates freeze until the start of the next second 4.
+  - Each row displays `T=<target>  <YYYY-MM-DD HH:MM:SS>  Faltan X A Y M Z D HH:MM:SS` (live countdown).
+- Pause/resume (Space), cancel-and-load (L), save (S), start/resume (Enter or Space when resumable).
+- Resumable JSON sessions with **loop checkpoint** (main Lehmer loop, includes exact `progress`) and **phi checkpoint** (explicit recursion stack for `φ(x, a)`, ~30 KB typical, includes `phi_ops`).
 - Hourly automatic backups during active computation.
 - Accumulated active time (paused time does not count), persisted in the session.
+- Window icon: embedded 16×16 BMP with π in yellow→cyan gradient on transparent background.
 
 **Practical limits**: exact up to `x < 2⁶⁴`; comfortable up to `x ≈ 10¹¹` (seconds); `10¹⁵–10¹⁶` thrashes the `φ` cache and is not practical. Above `2⁶⁴`, falls back to the Riemann `R(x)` approximation (~0.1 % error).
 
 **License**: public domain (Unlicense).
+

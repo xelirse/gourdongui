@@ -1,3 +1,20 @@
+/* ============================================================================
+ *  src/ui/ui.c
+ *  ---------------------------------------------------------------------------
+ *  Bucle de eventos y render de la UI.
+ *
+ *    - ui_handle_events(): procesa SDL_QUIT, teclas globales
+ *                          (Enter, Space, S, L), carga pendiente tras cancelar,
+ *                          y delega el resto a input_field.
+ *    - ui_render():        limpia framebuffer y dibuja input, progreso,
+ *                          resultado/status y pie con atajos.
+ *
+ *  El calculo se ejecuta en un hilo separado (calc_thread_fn) para que la UI
+ *  siga respondiendo. Los flags atomicos de AppState coordinan pausa /
+ *  reanudacion / cancelacion.
+ * ============================================================================
+ */
+
 #include "ui.h"
 #include "input_field.h"
 #include "progress_bar.h"
@@ -8,6 +25,7 @@
 #include "core/gourdon.h"
 
 #include <SDL2/SDL.h>
+#include <gmp.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -15,6 +33,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* ============================================================================
+ *  Hilo de calculo
+ * ============================================================================
+ *  Ejecuta gourdon_pi_bigint con la copia local de x, guarda el resultado en
+ *  AppState con app_set_result() y marca calculating=false al terminar.
+ * ============================================================================
+ */
 typedef struct CalcThreadArgs {
     AppState *app;
     char      x_str[APP_INPUT_MAX];
@@ -39,6 +64,7 @@ static void *calc_thread_fn(void *arg)
         mpz_get_str(buf, 10, result);
         app_set_result(app, buf, a->x_str);
     } else if (atomic_load(&app->running)) {
+        /* Cancelado por el usuario (no por cierre de la app). */
         app_set_status_timed(app, "Calculo cancelado", 2500);
         app->progress = 0.0;
     }
@@ -54,9 +80,12 @@ static void *calc_thread_fn(void *arg)
  *  start_calculation
  *  ---------------------------------------------------------------------------
  *  Logica comun a Enter y Space (cuando loaded_resumable).
- *  Valida x, limpia el estado de display y lanza el hilo.
- *  El checkpoint de reanudacion NO se limpia aqui: lo consume
- *  gourdon_pi_bigint dentro del hilo.
+ *
+ *  - Valida x.
+ *  - Detecta si hay checkpoint valido para esta x -> is_resume.
+ *  - Limpia el estado de display.
+ *  - Si NO es resume, resetea elapsed_sec y last_backup_sec.
+ *  - NO limpia checkpoints de gourdon (los consume el hilo).
  * ============================================================================
  */
 static int start_calculation(AppState *app)
@@ -81,21 +110,25 @@ static int start_calculation(AppState *app)
 
     app_set_status(app, NULL);
     app_clear_result(app);
-    app->progress         = 0.0;
-    app->loaded_phi_ops   = 0;
-    app->loaded_log_x     = 0.0;
-    app->loaded_resumable = 0;
 
-    /* elapsed_sec: solo se resetea si NO es resume */
+    /* NO resetear app->progress aqui: si es resume, queremos que la barra
+     * arranque en el valor restaurado por session_load; si no es resume,
+     * se resetea abajo. */
     if (!is_resume) {
+        app->progress        = 0.0;
         app->elapsed_sec     = 0.0;
         app->last_backup_sec = 0.0;
     }
 
+    /* Limpiar los valores de display de sesion cargada. */
+    app->loaded_phi_ops   = 0;
+    app->loaded_log_x     = 0.0;
+    app->loaded_resumable = 0;
+
     app->last_tick_ms = SDL_GetTicks();
 
-    atomic_store(&app->calculating, true);
-    atomic_store(&app->paused, false);
+    atomic_store(&app->calculating,   true);
+    atomic_store(&app->paused,        false);
     atomic_store(&app->calc_continue, true);
 
     CalcThreadArgs *args = malloc(sizeof(*args));
@@ -120,6 +153,10 @@ static int start_calculation(AppState *app)
     return 0;
 }
 
+/* ============================================================================
+ *  ui_handle_events
+ * ============================================================================
+ */
 void ui_handle_events(AppState *app)
 {
     if (!app) return;
@@ -129,7 +166,8 @@ void ui_handle_events(AppState *app)
         app->pending_load = 0;
         if (session_load(app, app->session_file) == 0) {
             app_clear_result(app);
-            app->progress = 0.0;
+            /* NO resetear app->progress: session_load ya restauro el valor
+             * guardado (clampeado a [0,1]). */
             if (app->loaded_resumable)
                 app_set_status_timed(app,
                     "Sesion cargada (reanudable): Enter o Space", 3500);
@@ -173,6 +211,7 @@ void ui_handle_events(AppState *app)
                     if (session_save(app, app->session_file) == 0) {
                         GourdonCheckpoint cp;
                         gourdon_checkpoint_get(&cp);
+
                         static GourdonPhiCheckpoint pcp;
                         gourdon_phi_checkpoint_get(&pcp);
 
@@ -206,7 +245,8 @@ void ui_handle_events(AppState *app)
                     }
                     if (session_load(app, app->session_file) == 0) {
                         app_clear_result(app);
-                        app->progress = 0.0;
+                        /* NO resetear app->progress: session_load ya restauro
+                         * el valor guardado. */
                         if (app->loaded_resumable)
                             app_set_status_timed(app,
                                 "Sesion cargada (reanudable): Enter o Space",
@@ -233,14 +273,21 @@ void ui_handle_events(AppState *app)
     }
 }
 
+/* ============================================================================
+ *  ui_render
+ * ============================================================================
+ */
 void ui_render(AppState *app)
 {
     if (!app || !app->renderer) return;
+
     SDL_SetRenderDrawColor(app->renderer, 30, 30, 30, 255);
     SDL_RenderClear(app->renderer);
+
     input_field_render(app);
     progress_bar_render(app);
     button_render(app,
         "Enter/Space: iniciar | Space: pausa | S: guardar | L: cargar");
+
     SDL_RenderPresent(app->renderer);
 }
