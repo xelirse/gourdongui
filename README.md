@@ -1,6 +1,6 @@
 # gourdongui
 
-Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** π(x) mediante una implementación de los algoritmos combinatorios de Lehmer / Meissel-Lehmer, con soporte de aritmética de precisión arbitraria (GMP), checkpoints reanudables y persistencia de sesiones.
+Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** $\pi(x)$ mediante una implementación de los algoritmos combinatorios de Lehmer / Meissel-Lehmer, con soporte de aritmética de precisión arbitraria (GMP), checkpoints reanudables y persistencia de sesiones.
 
 > **Estado**: proyecto experimental / en desarrollo activo.
 > **Licencia**: dominio público (ver [Licencia](#licencia)).
@@ -9,13 +9,14 @@ Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** π(x)
 
 ## 📸 Captura
 
-![Ventana de gourdongui](screenshots/2026-12-28_18-11.png)
+![Ventana de gourdongui](screenshots/2026-12-28_21-33.png)  
+![Ventana de gourdongui](screenshots/2026-12-28_21-34.png)
 
 ---
 
 ## ✨ Características
 
-- **Conteo exacto de π(x)** con una variante de **Lehmer (Meissel-Lehmer)** con caché de `φ(x, s)`, tabla precomputada y shortcuts clásicos (`p_s² > x`).
+- **Conteo exacto de $\pi(x)$** con una variante de **Lehmer (Meissel-Lehmer)** con caché de $\varphi(x, s)$, tabla precomputada y shortcuts clásicos ($p_s^2 > x$).
 - **BigInt** vía GMP (`mpz_t`) para entradas de hasta **47 dígitos decimales**.
 - **BigFloat** propio (mantisa de 64 bits) para raíces cúbicas y logaritmos.
 - **Interfaz gráfica** con SDL2 + SDL2_ttf:
@@ -23,21 +24,23 @@ Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** π(x)
   - Barra de progreso con **4 decimales**.
   - Estadísticas en vivo: fase actual, `φ_ops`, estimación y **`ln(x) − ln(φ_ops)`** a 7 decimales.
   - **Ciclo de predicción de 4 s**:
-    - Muestrea `ln(x) − ln(φ)` al cruzar t = 1, 2 y 3 s.
-    - Al inicio del segundo 4 (3ª muestra) ajusta una **parábola** por diferencias divididas y predice las fechas para `⌊v⌋`, `⌊v⌋−1`, `⌊v⌋−2` y `4`.
+    - Muestrea $\ln(x) - \ln(\varphi)$ al cruzar $t = 1, 2$ y $3$ s.
+    - Al inicio del segundo 4 (3ª muestra) ajusta una **parábola** por diferencias divididas y predice las fechas para $\lfloor v \rfloor$, $\lfloor v \rfloor - 1$, $\lfloor v \rfloor - 2$ y $4$.
     - Mantiene **4 arrays circulares de tamaño 15** (solo en memoria, no se serializan): `T0 − now`, `T1 − T0`, `T2 − T1`, `T3 − T2`. La predicción final ancla en `T0` (dinámico) y suma el **promedio de los últimos 15** de cada array para `T1`, `T2`, `T3`. Con menos de 3 muestras cae a polinomio puro.
     - Las fechas solo se actualizan **al inicio del segundo 4** de cada ciclo; el resto del tiempo permanecen congeladas.
     - Cada fila muestra `T=<target>  <YYYY-MM-DD HH:MM:SS>  Faltan X A Y M Z D HH:MM:SS` (countdown vivo desde el instante actual).
 - **Pausa / reanudación** cooperativa (Space) sin bloquear la UI.
 - **Cancelación** limpia (L durante un cálculo → cancela y carga la sesión).
 - **Sesiones persistentes en JSON**:
-  - Guardado **atómico** (`.tmp` + `rename`).
-  - Checkpoint del **bucle principal** de Lehmer (reanudable), incluyendo el `progress` exacto al momento del checkpoint.
-  - Checkpoint de la **pila de recursión** de `φ(x, a)` (reanudable, ~30 KB típicos).
+  - Guardado **atómico** (`.tmp` + `rename`) con **creación automática del directorio padre** (`ensure_parent_dir`).
+  - Gestión de archivos de sesión (`session_list_dir` ordenado por `mtime` descendente y `session_delete_file`).
+  - **Nuevas sesiones con timestamp** (`session-YYYYMMDD-HHMMSS.json`) creadas en el mismo directorio al reiniciar con `app_reset_for_new_session`.
+  - Checkpoint del **bucle principal** de Lehmer (reanudable), incluyendo el `progress` exacto al momento del checkpoint (acotado a $[0.0, 1.0]$).
+  - Checkpoint de la **pila de recursión** de $\varphi(x, a)$ (reanudable, ~30 KB típicos).
   - **Backup horario** automático durante el cálculo activo.
-  - Al cargar, el progreso restaurado se muestra de inmediato (sin saltos a 0 % ni a 100 %); si el checkpoint del bucle es más reciente que el de `φ`, tiene prioridad.
+  - Al cargar, el progreso restaurado se muestra de inmediato (sin saltos a 0 % ni a 100 %); si el checkpoint del bucle es más reciente que el de $\varphi$, tiene prioridad.
 - **Tiempo activo acumulado** (`HH:MM:SS`), que **no cuenta** mientras está pausado y se conserva al reanudar. Se muestra en la línea de estado y bajo el resultado.
-- **Icono de ventana** generado embebido (BMP 16×16) con la letra π en gradiente amarillo → cyan sobre fondo transparente.
+- **Icono de ventana** generado embebido (BMP 16×16) con la letra $\pi$ en gradiente amarillo → cyan sobre fondo transparente.
 - **Dependencias mínimas y vendorizadas**: `libbf` (BigFloat) y `cJSON` propios incluidos en `third_party/`.
 
 ---
@@ -60,27 +63,27 @@ $$
 
 Incluye las optimizaciones habituales:
 
-- Caché hash de `(x, s) → φ(x, s)` (2²³ entradas).
-- Caché hash de `x → π(x)` (2²² entradas).
-- Tabla precomputada de `φ` para `x < 10⁵`, `s < 30`.
-- Shortcut `p_s² > x ⟹ φ(x, s) = π(x) − s + 1`.
-- Shortcut `p_s² > x` dentro de `φ` (evita recursión profunda).
+- Caché hash de $(x, s) \to \varphi(x, s)$ ($2^{23}$ entradas).
+- Caché hash de $x \to \pi(x)$ ($2^{22}$ entradas).
+- Tabla precomputada de $\varphi$ para $x < 10^5$, $s < 30$.
+- Shortcut $p_s^2 > x \implies \varphi(x, s) = \pi(x) - s + 1$.
+- Shortcut $p_s^2 > x$ dentro de $\varphi$ (evita recursión profunda).
 
-> **Nota honesta sobre el nombre**: el proyecto se llama `gourdongui` por el interés original en el algoritmo de Xavier Gourdon, pero la implementación actual es **Lehmer**, no Gourdon completo (Deleglise-Rivat). Gourdon requiere miles de líneas y aritmética de 128 bits; para el rango práctico de una GUI, Lehmer es suficientemente rápido y mucho más mantenible. El checkpoint de la pila de `φ` y el del bucle principal son la base para migrar a Gourdon en el futuro.
+> **Nota honesta sobre el nombre**: el proyecto se llama `gourdongui` por el interés original en el algoritmo de Xavier Gourdon, pero la implementación actual es **Lehmer**, no Gourdon completo (Deleglise-Rivat). Gourdon requiere miles de líneas y aritmética de 128 bits; para el rango práctico de una GUI, Lehmer es suficientemente rápido y mucho más mantenible. El checkpoint de la pila de $\varphi$ y el del bucle principal son la base para migrar a Gourdon en el futuro.
 
 ---
 
 ## ⚠️ Límites prácticos
 
-El código usa `uint64_t` internamente, por lo que el cálculo exacto está limitado a **x < 2⁶⁴ ≈ 1.8 × 10¹⁹**. Además, el coste de Lehmer crece como `O(x^{2/3} / log² x)` y el tamiz necesita `√x` bytes:
+El código usa `uint64_t` internamente, por lo que el cálculo exacto está limitado a **$x < 2^{64} \approx 1.8 \times 10^{19}$**. Además, el coste de Lehmer crece como $O(x^{2/3} / \log^2 x)$ y el tamiz necesita $\sqrt{x}$ bytes:
 
 | x | Comportamiento |
 |---|---|
 | `≤ 10¹¹` | Exacto, segundos. **Recomendado** para probar la reanudación. |
 | `10¹² – 10¹⁴` | Exacto, minutos – horas. Avisos en stderr. |
-| `10¹⁵ – 10¹⁶` | Exacto, horas – días. La caché de `φ` **thrashea** (10¹⁰ pares únicos vs 8 M entradas): el progreso se queda en ~15 % durante mucho tiempo. |
+| `10¹⁵ – 10¹⁶` | Exacto, horas – días. La caché de $\varphi$ **thrashea** ($10^{10}$ pares únicos vs 8 M entradas): el progreso se queda en ~15 % durante mucho tiempo. |
 | `> 10¹⁶` | No viable en hardware doméstico. |
-| `> 2⁶⁴` | Fallback automático a **aproximación R(x)** = `li(x) − ½·li(√x)` (~0.1 % de error, ~15 cifras significativas). |
+| `> 2⁶⁴` | Fallback automático a **aproximación $R(x)$** = $\mathrm{li}(x) - \frac{1}{2}\mathrm{li}(\sqrt{x})$ (~0.1 % de error, ~15 cifras significativas). |
 
 Los avisos graduales se emiten por stderr en `10¹¹`, `10¹²`, `10¹⁴` y `10¹⁶`.
 
@@ -169,7 +172,7 @@ gourdongui/
 │   └── clean.sh          # limpia build/
 ├── src/
 │   ├── main.c
-│   ├── app.h / app.c     # ciclo de vida, timing, backup horario, helpers
+│   ├── app.h / app.c     # ciclo de vida, timing, backup horario, reset de sesión
 │   ├── api.h / api.c     # API pública (pcgui_*): sesiones y π(x)
 │   ├── icon_bmp.h        # icono π embebido (BMP 16x16)
 │   ├── core/
@@ -184,7 +187,7 @@ gourdongui/
 │   │   ├── progress_bar.h / .c          # barra con 4 decimales
 │   │   └── button.h / .c                # pie con atajos
 │   ├── session/
-│   │   ├── session.h / session.c        # persistencia JSON
+│   │   ├── session.h / session.c        # persistencia JSON, listado y borrado
 │   │   └── checkpoint.h / .c            # (reservado)
 │   └── util/
 │       ├── logger.h / .c                # LOG_INFO / WARN / ERROR
@@ -208,7 +211,7 @@ gourdongui/
 
 ## 📄 Formato de sesión (JSON)
 
-Ejemplo de una sesión guardada a mitad de `φ(x, a)`:
+Ejemplo de una sesión guardada a mitad de $\varphi(x, a)$:
 
 ```json
 {
@@ -241,8 +244,8 @@ Ejemplo de una sesión guardada a mitad de `φ(x, a)`:
 }
 ```
 
-- **`checkpoint`**: checkpoint del bucle principal (más reciente). Si está presente, tiene prioridad sobre `phi_checkpoint` al reanudar. Incluye **`progress`** (fracción `0.20 + 0.80·(i−a)/(b−a)` al momento del checkpoint), que se restaura tal cual al cargar. Si una sesión antigua no tiene este campo y el `progress` de nivel superior es 1.0 (bug de versiones previas), se estima con el PNT para no mostrar 100 % durante el setup.
-- **`phi_checkpoint`**: pila de recursión de `φ(x, a)` serializada. Tamaño típico: **~30 KB** para `x ≈ 10¹⁶`, **~2.5 KB** para `x ≈ 10¹¹`. Incluye `phi_ops` para restaurar el display `ln(x) − ln(φ_ops)`.
+- **`checkpoint`**: checkpoint del bucle principal (más reciente). Si está presente, tiene prioridad sobre `phi_checkpoint` al reanudar. Incluye **`progress`** (fracción $0.20 + 0.80 \cdot (i-a)/(b-a)$ al momento del checkpoint), que se restaura tal cual al cargar. Si una sesión antigua no tiene este campo y el `progress` de nivel superior es `1.0` (bug de versiones previas), se estima con el PNT para no mostrar 100 % durante el setup.
+- **`phi_checkpoint`**: pila de recursión de $\varphi(x, a)$ serializada. Tamaño típico: **~30 KB** para $x \approx 10^{16}$, **~2.5 KB** para $x \approx 10^{11}$. Incluye `phi_ops` para restaurar el display $\ln(x) - \ln(\varphi_{\text{ops}})$.
 - **`elapsed_sec`**: tiempo activo acumulado (pausa no cuenta). Se restaura al cargar.
 - **`last_backup_sec`**: `elapsed_sec` en el último backup horario.
 - Los **arrays de promediado** de la predicción viven solo en memoria (`static` en `input_field.c`) y no se serializan.
@@ -288,9 +291,9 @@ Instala el binario y la fuente `DejaVuSans.ttf` en `$PREFIX/share/gourdongui/fon
 ## 🧩 Limitaciones conocidas
 
 - **El nombre es aspiracional**: la implementación actual es Lehmer, no Gourdon completo. Ver [Sobre el algoritmo](#sobre-el-algoritmo).
-- **Rendimiento en `x ≥ 10¹⁵`**: la caché de `φ` thrashea; el progreso se queda en ~15 % durante mucho tiempo. El checkpoint permite guardar/reanudar el estado atascado, pero no acelera el cálculo.
-- **`uint64_t` interno**: `x > 2⁶⁴` cae a aproximación `R(x)` (no exacta).
-- **Checkpoints de `φ`**: no se serializan las cachés (`phi_cache`, `lehmer_cache`). Al reanudar, se reconstruyen bajo demanda; el coste de reconstrucción es parte del trabajo restante.
+- **Rendimiento en `x ≥ 10¹⁵`**: la caché de $\varphi$ thrashea; el progreso se queda en ~15 % durante mucho tiempo. El checkpoint permite guardar/reanudar el estado atascado, pero no acelera el cálculo.
+- **`uint64_t` interno**: $x > 2^{64}$ cae a aproximación $R(x)$ (no exacta).
+- **Checkpoints de $\varphi$**: no se serializan las cachés (`phi_cache`, `lehmer_cache`). Al reanudar, se reconstruyen bajo demanda; el coste de reconstrucción es parte del trabajo restante.
 - **Un solo cálculo a la vez**: el hilo de cálculo es único; no hay paralelismo multinúcleo.
 - **Sin `Escape`**: la cancelación se hace con `L` (que cancela y carga) o cerrando la ventana. `Space` pausa, no cancela.
 - **Fuente**: `assets/fonts/DejaVuSans.ttf` debe existir; si falta, la app arranca pero no dibuja texto.
@@ -303,7 +306,7 @@ Instala el binario y la fuente `DejaVuSans.ttf` en `$PREFIX/share/gourdongui/fon
 
 - [ ] Implementar Gourdon completo (Deleglise-Rivat) con GMP y aritmética de 128 bits.
 - [ ] Paralelizar el bucle principal (pthreads / OpenMP).
-- [ ] Serializar las cachés de `φ` y `π` en el checkpoint (opcional, binario).
+- [ ] Serializar las cachés de $\varphi$ y $\pi$ en el checkpoint (opcional, binario).
 - [ ] Detección automática de thrashing y sugerencia de `x` máximo.
 - [ ] Modo CLI sin SDL2 (solo `pcgui_pi_str`).
 - [ ] Exportar resultado y estadísticas a CSV/JSON.
@@ -361,7 +364,7 @@ También puedes usar el texto de **CC0 1.0 Universal** si lo prefieres; ambos so
 - **Kim Walisch** por [`primecount`](https://github.com/kimwalisch/primecount), la implementación de referencia de Gourdon/Deleglise-Rivat.
 - **Fabrice Bellard** por [`libbf`](https://bellard.org/libbf/), cuya API adaptamos en `third_party/libbf/`.
 - **Dave Gamble** por [`cJSON`](https://github.com/DaveGamble/cJSON), cuya API adaptamos en `third_party/cJSON/`.
-- **Tomás Oliveira e Silva**, **Thomas R. Nicely** y la comunidad de `primesieve` por los valores de referencia de π(x).
+- **Tomás Oliveira e Silva**, **Thomas R. Nicely** y la comunidad de `primesieve` por los valores de referencia de $\pi(x)$.
 - **DejaVu Fonts** por la fuente `DejaVuSans.ttf`.
 
 ---
@@ -370,32 +373,31 @@ También puedes usar el texto de **CC0 1.0 Universal** si lo prefieres; ambos so
 
 - Repositorio: <https://github.com/xelirse/gourdongui>
 - Issues: <https://github.com/xelirse/gourdongui/issues>
-- Referencia de π(x) (OEIS): [A000720](https://oeis.org/A000720)
-- Valores de π(10ⁿ) (OEIS): [A006880](https://oeis.org/A006880)
+- Referencia de $\pi(x)$ (OEIS): [A000720](https://oeis.org/A000720)
+- Valores de $\pi(10^n)$ (OEIS): [A006880](https://oeis.org/A006880)
 - `primecount`: <https://github.com/kimwalisch/primecount>
 
 ---
 
 ## 🇬🇧 English summary
 
-**gourdongui** is a C + SDL2 GUI for exact prime counting π(x) using a Lehmer/Meissel-Lehmer implementation with:
+**gourdongui** is a C + SDL2 GUI for exact prime counting $\pi(x)$ using a Lehmer/Meissel-Lehmer implementation with:
 
 - GMP-backed big integers (up to 47 decimal digits).
 - Custom bigfloat (64-bit mantissa) and JSON parser (`third_party/`).
 - Live progress bar (4 decimals), phase indicator, `φ_ops` counter, and `ln(x) − ln(φ_ops)` diagnostic (7 decimals).
 - 4-second prediction cycle:
-  - Samples `ln(x) − ln(φ)` at t = 1, 2, 3 s.
-  - At the start of second 4, fits a parabola via divided differences and predicts timestamps for `⌊v⌋`, `⌊v⌋−1`, `⌊v⌋−2`, and `4`.
+  - Samples $\ln(x) - \ln(\varphi)$ at $t = 1, 2, 3$ s.
+  - At the start of second 4, fits a parabola via divided differences and predicts timestamps for $\lfloor v \rfloor$, $\lfloor v \rfloor - 1$, $\lfloor v \rfloor - 2$, and $4$.
   - Maintains 4 in-memory circular arrays of size 15 (`T0−now`, `T1−T0`, `T2−T1`, `T3−T2`); the final prediction anchors at `T0` and adds the average of the last 15 values of each array for `T1..T3`. Falls back to pure polynomial when fewer than 3 samples exist.
   - Dates freeze until the start of the next second 4.
   - Each row displays `T=<target>  <YYYY-MM-DD HH:MM:SS>  Faltan X A Y M Z D HH:MM:SS` (live countdown).
 - Pause/resume (Space), cancel-and-load (L), save (S), start/resume (Enter or Space when resumable).
-- Resumable JSON sessions with **loop checkpoint** (main Lehmer loop, includes exact `progress`) and **phi checkpoint** (explicit recursion stack for `φ(x, a)`, ~30 KB typical, includes `phi_ops`).
+- Resumable JSON sessions with automatic parent directory creation, session directory listing/deletion helpers (`session_list_dir`, `session_delete_file`), timestamped new sessions (`session-YYYYMMDD-HHMMSS.json`), **loop checkpoint** (main Lehmer loop, includes clamped `progress`), and **phi checkpoint** (explicit recursion stack for $\varphi(x, a)$, ~30 KB typical, includes `phi_ops`).
 - Hourly automatic backups during active computation.
 - Accumulated active time (paused time does not count), persisted in the session.
-- Window icon: embedded 16×16 BMP with π in yellow→cyan gradient on transparent background.
+- Window icon: embedded 16×16 BMP with $\pi$ in yellow→cyan gradient on transparent background.
 
-**Practical limits**: exact up to `x < 2⁶⁴`; comfortable up to `x ≈ 10¹¹` (seconds); `10¹⁵–10¹⁶` thrashes the `φ` cache and is not practical. Above `2⁶⁴`, falls back to the Riemann `R(x)` approximation (~0.1 % error).
+**Practical limits**: exact up to $x < 2^{64}$; comfortable up to $x \approx 10^{11}$ (seconds); $10^{15}$–$10^{16}$ thrashes the $\varphi$ cache and is not practical. Above $2^{64}$, falls back to the Riemann $R(x)$ approximation (~0.1 % error).
 
 **License**: public domain (Unlicense).
-
