@@ -435,6 +435,6 @@ También puedes usar el texto de **CC0 1.0 Universal** si lo prefieres; ambos so
 - Accumulated active time (paused time does not count), persisted in the session.
 - Window icon: embedded 16×16 BMP with $\pi$ in yellow→cyan gradient on transparent background.
 
-**Practical limits**: exact up to $x < 2^{64}$; comfortable up to $x \approx 10^{11}$ (seconds); $10^{15}$–$10^{16}$ thrashes the $\varphi$ cache and is not practical. Above $2^{64}$, falls back to the Riemann $R(x)$ approximation (~0.1 % error).
+**Practical limits**: exact for x < 2⁶⁴ when the calculation completes; generally comfortable up to x ≈ 10¹¹ (seconds). From 10¹⁵ to 10¹⁶, the φ cache may thrash, making calculations impractical. For x ≥ 2⁶⁴, the current implementation falls back to an approximate R(x) value rather than an exact prime count.
 
 **License**: public domain (Unlicense).
