@@ -3,7 +3,7 @@
 Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** $\pi(x)$ mediante una implementación de los algoritmos combinatorios de Lehmer / Meissel-Lehmer, con soporte de aritmética de precisión arbitraria (GMP), checkpoints reanudables y persistencia de sesiones.
 
 > **Estado**: proyecto experimental / en desarrollo activo.
-> **Licencia**: dominio público (ver [Licencia](#licencia)).
+> **Licencia**: dominio público (ver [Licencia](#-licencia)).
 
 ---
 
