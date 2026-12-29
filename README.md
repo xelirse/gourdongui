@@ -328,30 +328,35 @@ Las contribuciones son bienvenidas. Por favor:
 
 ## 📜 Licencia
 
-Este proyecto se distribuye en **dominio público** mediante la [Unlicense](https://unlicense.org/).
+Este proyecto se distribuye en **dominio público**.
 
 ```
-This is free and unencumbered software released into the public domain.
+Esto es software libre, liberado al dominio público.
 
-Anyone is free to copy, modify, publish, use, compile, sell, or distribute
-this software, either in source code form or as a compiled binary, for any
-purpose, commercial or non-commercial, and by any means.
+Cualquier persona puede copiar, modificar, publicar, usar, compilar, vender
+y distribuir este software, ya sea en forma de código fuente o como binario
+compilado, con cualquier propósito y por cualquier medio.
 
-In jurisdictions that recognize copyright laws, the author or authors of
-this software dedicate any and all copyright interest in the software to
-the public domain. We make this dedication for the benefit of the public
-at large and to the detriment of our heirs and successors. We intend this
-dedication to be an overt act of relinquishment in perpetuity of all
-present and future rights to this software under copyright law.
+El autor realiza esta dedicación en beneficio de toda la comunidad, como
+un manifiesto abierto a perpetuidad. El deseo es que este proyecto sea un
+punto de conexión para aprender, crear y compartir libremente, hoy y en el
+futuro.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
-ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+Más allá de fronteras y límites administrativos, este aporte se ofrece en
+favor de todos, impulsando a futuras generaciones y a quienes continúan el
+camino. Representa una entrega plena y generosa, sostenida por un respaldo
+cercano, un cuidado constructivo y un vínculo voluntario que florece en la
+cordialidad y el encuentro.
 
-For more information, please refer to <https://unlicense.org/>
+Cada línea de código se abre como un espacio de diálogo donde personas de
+distintos lugares pueden explorar, perfeccionar y sumar ideas con naturalidad.
+El trabajo compartido fortalece la creatividad colectiva y transforma la
+curiosidad en herramientas útiles para quienes construyen hoy y mañana.
+
+Así, el conocimiento circula con fluidez, celebrando la autonomía de cada
+creador y la alegría de ver crecer una obra común. Es una invitación
+permanente a colaborar con respeto, a experimentar sin temores y a dejar una
+huella luminosa en el ecosistema abierto.
 ```
 
 También puedes usar el texto de **CC0 1.0 Universal** si lo prefieres; ambos son equivalentes para liberar al dominio público.
