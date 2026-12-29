@@ -9,8 +9,8 @@ Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** $\pi(
 
 ## 📸 Captura
 
-![Ventana de gourdongui](screenshots/2026-12-28_21-33.png)  
-![Ventana de gourdongui](screenshots/2026-12-28_21-34.png)
+![Ventana de gourdongui](screenshots/2026-12-28_23-44.png)  
+![Ventana de gourdongui](screenshots/2026-12-28_23-44_1.png)
 
 ---
 
@@ -20,7 +20,7 @@ Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** $\pi(
 - **BigInt** vía GMP (`mpz_t`) para entradas de hasta **47 dígitos decimales**.
 - **BigFloat** propio (mantisa de 64 bits) para raíces cúbicas y logaritmos.
 - **Interfaz gráfica** con SDL2 + SDL2_ttf:
-  - Campo de texto para `x` (solo dígitos, hasta 47).
+  - Campo de texto para `x` (solo dígitos, hasta 47), con cursor editable mediante flechas izquierda/derecha, Inicio/Fin y clic izquierdo. Inserción y borrado en la posición del cursor.
   - Barra de progreso con **4 decimales**.
   - Estadísticas en vivo: fase actual, `φ_ops`, estimación y **`ln(x) − ln(φ_ops)`** a 7 decimales.
   - **Ciclo de predicción de 4 s**:
@@ -34,7 +34,9 @@ Interfaz gráfica en C + SDL2 para el **conteo exacto de números primos** $\pi(
 - **Sesiones persistentes en JSON**:
   - Guardado **atómico** (`.tmp` + `rename`) con **creación automática del directorio padre** (`ensure_parent_dir`).
   - Gestión de archivos de sesión (`session_list_dir` ordenado por `mtime` descendente y `session_delete_file`).
-  - **Nuevas sesiones con timestamp** (`session-YYYYMMDD-HHMMSS.json`) creadas en el mismo directorio al reiniciar con `app_reset_for_new_session`.
+  - **Sesiones independientes por cálculo nuevo**, con nombres `session-YYYYMMDD-HHMMSS-NNNN.json`. La reserva exclusiva del nombre evita sobrescribir otra sesión incluso cuando se crean varias en el mismo segundo.
+  - **Guardado automático al finalizar**: los campos `completed` y `result` se escriben cuando existe un resultado asociado a la `x` activa. Al cargar una sesión completada, se restaura el resultado.
+  - **Reanudación de sesiones**: si hay un checkpoint válido para la misma `x`, el cálculo continúa usando el archivo de sesión existente.
   - Checkpoint del **bucle principal** de Lehmer (reanudable), incluyendo el `progress` exacto al momento del checkpoint (acotado a $[0.0, 1.0]$).
   - Checkpoint de la **pila de recursión** de $\varphi(x, a)$ (reanudable, ~30 KB típicos).
   - **Backup horario** automático durante el cálculo activo.
@@ -150,9 +152,13 @@ Por defecto la sesión activa es `sessions/default.json`.
 | `Space` | Pausar / reanudar el cálculo en curso; si hay sesión cargada y no hay cálculo activo, arranca el cálculo |
 | `S` | Guardar sesión (incluye checkpoints y tiempo acumulado) |
 | `L` | Cargar sesión. Si hay un cálculo en curso, lo **cancela** y carga en el siguiente frame |
-| `Backspace` | Borrar último dígito |
-| `Delete` / `Ctrl+A` | Limpiar campo |
-| `Ctrl+C` / `Ctrl+V` | Copiar / pegar (el pegado se filtra a dígitos) |
+| `←` / `→` | Mover el cursor un dígito a izquierda/derecha |
+| Clic izquierdo en el campo | Colocar el cursor en la posición más cercana |
+| `Inicio` / `Fin` | Mover el cursor al principio/final del número |
+| `Backspace` | Borrar el dígito anterior al cursor |
+| `Delete` | Borrar el dígito siguiente al cursor |
+| `Ctrl+A` | Vaciar el campo (no selecciona texto) |
+| `Ctrl+C` / `Ctrl+V` | Copiar el número completo / insertar solo dígitos en la posición del cursor |
 | Cerrar ventana | Guarda la sesión y sale ordenadamente |
 
 ---
@@ -210,6 +216,30 @@ gourdongui/
 ---
 
 ## 📄 Formato de sesión (JSON)
+
+### Sesión completada
+
+Cuando un cálculo finaliza y la aplicación dispone de un resultado, la sesión puede guardar estos campos adicionales:
+
+```json
+{
+  "x": "5",
+  "progress": 1,
+  "completed": true,
+  "result": "3",
+  "phi_ops": "0",
+  "elapsed_sec": 0.0
+}
+```
+
+El ejemplo es ilustrativo: los contadores y tiempos reales dependen de la ejecución. El resultado se almacena como **cadena decimal**, sin convertirlo a `double`.
+
+- `completed: true` junto con `result` indica que existe un resultado guardado. Un `progress: 1` por sí solo **no** demuestra que el resultado esté disponible ni que sea exacto.
+- Las sesiones antiguas sin `result` se pueden seguir cargando, pero el valor de π(x) no se puede reconstruir únicamente con `phi_ops`, `log_x` y el tiempo transcurrido.
+- **Precisión**: el núcleo actual usa Lehmer exacto cuando `x` cabe en `uint64_t` y se puede completar el cálculo; para valores mayores, utiliza una aproximación. El indicador `completed` confirma que se guardó una salida, **no certifica exactitud matemática**.
+- La creación de una sesión nueva no debe reemplazar los JSON anteriores. Al reanudar desde un checkpoint se mantiene el archivo de la sesión cargada.
+
+### Sesión en curso
 
 Ejemplo de una sesión guardada a mitad de $\varphi(x, a)$:
 
@@ -299,6 +329,8 @@ Instala el binario y la fuente `DejaVuSans.ttf` en `$PREFIX/share/gourdongui/fon
 - **Fuente**: `assets/fonts/DejaVuSans.ttf` debe existir; si falta, la app arranca pero no dibuja texto.
 - **Predicción y pausa**: si se pausa a mitad de un ciclo, el countdown `Faltan ...` sigue avanzando con wall time mientras `φ_ops` no; los tiempos se corrigen en el siguiente `compute_and_freeze`.
 - **Arrays de promediado**: no persistentes. Al reiniciar el proceso o editar `x`, se reinician vacíos.
+- **Guardado manual y cierre tras editar `x`**: si se modifica el número de una sesión cargada sin iniciar un cálculo nuevo, conviene guardar una copia antes de cerrar. La protección de nombres únicos se aplica al inicio de cálculos nuevos.
+- **Indicador de scroll en Sesiones**: el ajuste visual para separarlo del botón Refrescar está identificado, pero debe incorporarse en `src/ui/sessions_tab.c` y verificarse visualmente.
 
 ---
 
