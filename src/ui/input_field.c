@@ -5,6 +5,7 @@
 
 #include <SDL2/SDL.h>
 #include <math.h>
+#include <stdlib.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,6 +13,30 @@
 
 static Uint32 g_last_blink     = 0;
 static int    g_cursor_visible = 1;
+static size_t g_cursor_pos = 0; /* ASCII digit offset in input_str */
+static void cursor_wake(void)
+{
+    g_last_blink = SDL_GetTicks();
+    g_cursor_visible = 1;
+}
+static int input_start_x(const AppState *app)
+{
+    int w = 0, h = 0;
+    if (app->font) TTF_SizeUTF8(app->font, "x =", &w, &h);
+    return 60 + w + 8;
+}
+static int digit_prefix_width(const AppState *app, size_t pos)
+{
+    char prefix[APP_INPUT_MAX];
+    size_t n = strlen(app->input_str);
+    if (pos > n) pos = n;
+    memcpy(prefix, app->input_str, pos);
+    prefix[pos] = '\0';
+    int w = 0, h = 0;
+    if (app->font && pos) TTF_SizeUTF8(app->font, prefix, &w, &h);
+    return w;
+}
+
 
 static int      s_was_calc        = 0;
 static Uint32   s_calc_start_ms   = 0;
@@ -102,20 +127,24 @@ static void input_changed(AppState *app)
     arr_reset();  /* nueva x -> historial de prediccion no sirve */
 }
 
-static size_t append_digits(AppState *app, const char *src)
+static size_t insert_digits(AppState *app, const char *src)
 {
     if (!src) return 0;
     size_t len = strlen(app->input_str);
     size_t max = input_max_digits();
-    if (len >= max) return 0;
+    if (g_cursor_pos > len) g_cursor_pos = len;
     size_t added = 0;
-    for (const char *p = src; *p && len + added < max; ++p) {
+    for (const char *p = src; *p && len < max; ++p) {
         if (*p >= '0' && *p <= '9') {
-            app->input_str[len + added] = *p;
-            added++;
+            memmove(app->input_str + g_cursor_pos + 1,
+                    app->input_str + g_cursor_pos,
+                    len - g_cursor_pos + 1);
+            app->input_str[g_cursor_pos++] = *p;
+            ++len;
+            ++added;
         }
     }
-    app->input_str[len + added] = '\0';
+    if (added) cursor_wake();
     return added;
 }
 
@@ -294,26 +323,66 @@ void input_field_handle_event(AppState *app, const SDL_Event *e)
 {
     if (!app || !e) return;
     if (atomic_load(&app->calculating)) return;
+    size_t len = strlen(app->input_str);
+    if (g_cursor_pos > len) g_cursor_pos = len;
 
+    if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT) {
+        int mx = e->button.x, my = e->button.y;
+        if (mx >= 50 && mx < APP_WIDTH - 50 && my >= 50 && my < 90) {
+            int x = input_start_x(app);
+            size_t best = 0;
+            int best_dist = abs(mx - x);
+            for (size_t i = 1; i <= len; ++i) {
+                int px = x + digit_prefix_width(app, i);
+                int dist = abs(mx - px);
+                if (dist < best_dist) { best_dist = dist; best = i; }
+            }
+            g_cursor_pos = best;
+            cursor_wake();
+        }
+        return;
+    }
     if (e->type == SDL_TEXTINPUT) {
-        if (append_digits(app, e->text.text) > 0) input_changed(app);
+        if (insert_digits(app, e->text.text) > 0) input_changed(app);
         return;
     }
     if (e->type != SDL_KEYDOWN) return;
-
-    SDL_Keycode k   = e->key.keysym.sym;
-    SDL_Keymod  mod = SDL_GetModState();
-
+    SDL_Keycode k = e->key.keysym.sym;
+    SDL_Keymod mod = SDL_GetModState();
     switch (k) {
-        case SDLK_BACKSPACE: {
-            size_t len = strlen(app->input_str);
-            if (len > 0) { app->input_str[len - 1] = '\0'; input_changed(app); }
+        case SDLK_LEFT:
+            if (g_cursor_pos > 0) --g_cursor_pos;
+            cursor_wake();
             break;
-        }
+        case SDLK_RIGHT:
+            if (g_cursor_pos < len) ++g_cursor_pos;
+            cursor_wake();
+            break;
+        case SDLK_HOME:
+            g_cursor_pos = 0; cursor_wake(); break;
+        case SDLK_END:
+            g_cursor_pos = len; cursor_wake(); break;
+        case SDLK_BACKSPACE:
+            if (g_cursor_pos > 0) {
+                memmove(app->input_str + g_cursor_pos - 1,
+                        app->input_str + g_cursor_pos,
+                        len - g_cursor_pos + 1);
+                --g_cursor_pos;
+                input_changed(app);
+            }
+            break;
         case SDLK_DELETE:
-            app->input_str[0] = '\0'; input_changed(app); break;
+            if (g_cursor_pos < len) {
+                memmove(app->input_str + g_cursor_pos,
+                        app->input_str + g_cursor_pos + 1,
+                        len - g_cursor_pos);
+                input_changed(app);
+            }
+            break;
         case SDLK_a:
-            if (mod & KMOD_CTRL) { app->input_str[0] = '\0'; input_changed(app); }
+            if (mod & KMOD_CTRL) {
+                app->input_str[0] = '\0'; g_cursor_pos = 0; input_changed(app);
+            }
             break;
         case SDLK_c:
             if (mod & KMOD_CTRL) SDL_SetClipboardText(app->input_str);
@@ -322,7 +391,7 @@ void input_field_handle_event(AppState *app, const SDL_Event *e)
             if (mod & KMOD_CTRL) {
                 char *clip = SDL_GetClipboardText();
                 if (clip) {
-                    if (append_digits(app, clip) > 0) input_changed(app);
+                    if (insert_digits(app, clip) > 0) input_changed(app);
                     SDL_free(clip);
                 }
             }
@@ -383,7 +452,7 @@ static void render_input_box(AppState *app)
     const char *display = has_input ? app->input_str
                                     : "Introduce x (hasta 47 digitos)";
     SDL_Color col = has_input ? white : grey;
-    int text_w = draw_text(app, app->font, display, col, text_x, text_y);
+    draw_text(app, app->font, display, col, text_x + (has_input ? 0 : 10), text_y);
 
     if (!busy && app->font) {
         Uint32 now = SDL_GetTicks();
@@ -392,7 +461,9 @@ static void render_input_box(AppState *app)
             g_cursor_visible = !g_cursor_visible;
         }
         if (g_cursor_visible) {
-            int cx = text_x + text_w + 2;
+            size_t len = strlen(app->input_str);
+            if (g_cursor_pos > len) g_cursor_pos = len;
+            int cx = text_x + digit_prefix_width(app, g_cursor_pos) + 2;
             SDL_SetRenderDrawColor(app->renderer, 255, 255, 255, 255);
             SDL_Rect cr = {cx, text_y + 2, 2, line_h - 4};
             SDL_RenderFillRect(app->renderer, &cr);
@@ -414,19 +485,20 @@ static void render_result(AppState *app)
 
     SDL_Color cyan  = {100, 200, 255, 255};
     SDL_Color white = {255, 255, 255, 255};
-    int y = 200;
+    /* Fixed vertical positions: draw_text returns width, not height. */
     char label[APP_INPUT_MAX + 32];
     snprintf(label, sizeof(label), "pi(%s) =", local_x);
-    int lh = draw_text(app, app->font, label, cyan, 60, y);
-    if (lh > 0) y += lh + 8;
+    draw_text(app, app->font, label, cyan, 60, 218);
     TTF_Font *fbig = app->font_big ? app->font_big : app->font;
-    draw_text(app, fbig, local_result, white, 60, y);
+    /* Long decimal results fit better with the regular font. */
+    if (strlen(local_result) > 35) fbig = app->font;
+    draw_text(app, fbig, local_result, white, 60, 247);
 
     char timebuf[16];
     fmt_elapsed(app->elapsed_sec, timebuf, sizeof(timebuf));
     char tbuf[64];
     snprintf(tbuf, sizeof(tbuf), "Tiempo total: %s", timebuf);
-    draw_text(app, app->font, tbuf, white, 60, y + 32);
+    draw_text(app, app->font, tbuf, white, 60, 288);
 }
 
 /* ============================================================================
@@ -525,12 +597,12 @@ static void render_status(AppState *app)
             snprintf(buf, sizeof(buf),
                      "Sesion cargada | ln(x) - ln(phi) = %.7f | Tiempo: %s",
                      saved, timebuf);
-            draw_text(app, app->font, buf, yellow, 60, 290);
-            render_status_message(app, 312);
+            draw_text(app, app->font, buf, yellow, 60, 345);
+            render_status_message(app, 372);
             return;
         }
 
-        render_status_message(app, 290);
+        render_status_message(app, 345);
         return;
     }
 
@@ -583,10 +655,10 @@ static void render_status(AppState *app)
     snprintf(line1, sizeof(line1),
              "Segundo %d | ln(x) - ln(phi) = %.7f | Tiempo: %s",
              segundo, live_val, timebuf);
-    draw_text(app, app->font, line1, yellow, 60, 290);
+    draw_text(app, app->font, line1, yellow, 60, 345);
 
     /* Lineas 2-5: fechas congeladas o mensaje de recoleccion */
-    const int y_dates = 312;
+    const int y_dates = 372;
     const int y_step  = 22;
     int y_after;
 

@@ -3,6 +3,8 @@
 #include <string.h>
 #include <time.h>
 #include <math.h>
+#include <errno.h>
+#include <sys/stat.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 
@@ -10,20 +12,10 @@
 #include "icon_bmp.h"
 #include "ui/ui.h"
 #include "session/session.h"
+#include "core/gourdon.h"
 #include "util/logger.h"
 
-/* ============================================================================
- *  do_hourly_backup
- *  ---------------------------------------------------------------------------
- *  Cada hora de calculo activo:
- *    1. Guarda copia a  <session_file>.<YYYYMMDD-HHMMSS>.bak
- *    2. Borra <session_file> del disco (en memoria no se toca nada)
- *    3. Guarda fresh a  <session_file>
- *
- *  Definido ANTES de app_run() para que este pueda llamarlo sin forward
- *  declaration.
- * ============================================================================
- */
+// Save an hourly backup copy before overwriting the active session file.
 static void do_hourly_backup(AppState *app)
 {
     char backup_path[APP_SESSION_PATH_MAX + 64];
@@ -52,17 +44,10 @@ static void do_hourly_backup(AppState *app)
     app_set_status_timed(app, "Backup horario guardado", 2500);
 }
 
-/* ============================================================================
- *  app_init
- * ============================================================================
- */
 int app_init(AppState *app, const char *session_file)
 {
     if (!app) return 1;
 
-    /* ------------------------------------------------------------------ */
-    /* 1. Inicializar SDL y SDL_ttf                                        */
-    /* ------------------------------------------------------------------ */
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
         LOG_ERROR("SDL_Init: %s", SDL_GetError());
         return 1;
@@ -73,15 +58,8 @@ int app_init(AppState *app, const char *session_file)
         return 1;
     }
 
-    /* Sin esto, SDL2 no emite SDL_TEXTINPUT y el campo de texto queda
-     * inerte (no se pueden teclear digitos). */
     SDL_StartTextInput();
 
-    /* ------------------------------------------------------------------ */
-    /* 2. Ventana                                                          */
-    /* ------------------------------------------------------------------ */
-    /* Titulo en ASCII puro: evita el caracter raro 'â' que algunos WMs
-     * muestran con em-dash (UTF-8 0xE2 0x80 0x94). */
     app->window = SDL_CreateWindow("primecount-gui - Gourdon BigInt",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         APP_WIDTH, APP_HEIGHT, SDL_WINDOW_SHOWN);
@@ -92,19 +70,11 @@ int app_init(AppState *app, const char *session_file)
         return 1;
     }
 
-    /* ------------------------------------------------------------------ */
-    /* 3. Icono de la ventana                                              */
-    /* ------------------------------------------------------------------ */
-    /* El BMP embebido (icon_bmp.h) es 16x16 1bpp: fondo negro, pi blanca.
-     * Convertimos a RGBA32 y:
-     *   - pixeles negros  -> alpha 0  (fondo transparente)
-     *   - pixeles blancos -> gradiente horizontal amarillo -> cyan
-     * El gradiente va de (255,255,0) en x=0 a (0,255,255) en x=w-1.
-     * SDL_SetWindowIcon respeta el alpha en Windows, X11 y macOS. */
+    // Convert embedded BMP icon to RGBA with transparent black background and gradient fill.
     {
         SDL_RWops *rw = SDL_RWFromConstMem(icon_bmp, (int)sizeof(icon_bmp));
         if (rw) {
-            SDL_Surface *raw = SDL_LoadBMP_RW(rw, 1);  /* 1 = libera rw */
+            SDL_Surface *raw = SDL_LoadBMP_RW(rw, 1);
             if (raw) {
                 SDL_Surface *rgba = SDL_ConvertSurfaceFormat(
                     raw, SDL_PIXELFORMAT_RGBA32, 0);
@@ -120,7 +90,6 @@ int app_init(AppState *app, const char *session_file)
                         for (int x = 0; x < rgba->w; ++x) {
                             Uint8 r, g, b, a;
                             SDL_GetRGBA(row[x], fmt, &r, &g, &b, &a);
-
                             if (r == 0 && g == 0 && b == 0) {
                                 row[x] = SDL_MapRGBA(fmt, 0, 0, 0, 0);
                             } else {
@@ -132,7 +101,6 @@ int app_init(AppState *app, const char *session_file)
                             }
                         }
                     }
-
                     SDL_SetWindowIcon(app->window, rgba);
                     SDL_FreeSurface(rgba);
                 } else {
@@ -146,9 +114,6 @@ int app_init(AppState *app, const char *session_file)
         }
     }
 
-    /* ------------------------------------------------------------------ */
-    /* 4. Renderer                                                         */
-    /* ------------------------------------------------------------------ */
     app->renderer = SDL_CreateRenderer(app->window, -1,
                                        SDL_RENDERER_ACCELERATED);
     if (!app->renderer) {
@@ -159,50 +124,36 @@ int app_init(AppState *app, const char *session_file)
         return 1;
     }
 
-    /* ------------------------------------------------------------------ */
-    /* 5. Fuentes                                                          */
-    /* ------------------------------------------------------------------ */
     app->font     = TTF_OpenFont("assets/fonts/DejaVuSans.ttf", 16);
     app->font_big = TTF_OpenFont("assets/fonts/DejaVuSans.ttf", 24);
     if (!app->font) {
         LOG_ERROR("TTF_OpenFont(font): %s", TTF_GetError());
-        /* No abortamos: la UI comprueba !font y simplemente no dibuja texto. */
     }
 
-    /* ------------------------------------------------------------------ */
-    /* 6. Atomics de control                                               */
-    /* ------------------------------------------------------------------ */
     atomic_store(&app->paused,        false);
     atomic_store(&app->running,       true);
     atomic_store(&app->calculating,   false);
     atomic_store(&app->calc_continue, false);
     atomic_store(&app->has_result,    false);
 
-    /* ------------------------------------------------------------------ */
-    /* 7. Escalares                                                        */
-    /* ------------------------------------------------------------------ */
     app->progress         = 0.0;
     app->status_expire_ms = 0;
     app->loaded_phi_ops   = 0;
     app->loaded_log_x     = 0.0;
     app->loaded_resumable = 0;
     app->pending_load     = 0;
+    app->pending_new      = 0;
     app->elapsed_sec      = 0.0;
     app->last_backup_sec  = 0.0;
     app->last_tick_ms     = SDL_GetTicks();
+    app->tab              = 0;
 
-    /* ------------------------------------------------------------------ */
-    /* 8. Buffers de texto                                                 */
-    /* ------------------------------------------------------------------ */
     app->input_str[0]     = '\0';
     app->session_file[0]  = '\0';
     app->result_str[0]    = '\0';
     app->result_x[0]      = '\0';
     app->status_str[0]    = '\0';
 
-    /* ------------------------------------------------------------------ */
-    /* 9. Ruta de sesion                                                   */
-    /* ------------------------------------------------------------------ */
     if (session_file && session_file[0]) {
         snprintf(app->session_file, APP_SESSION_PATH_MAX, "%s", session_file);
     } else {
@@ -210,23 +161,10 @@ int app_init(AppState *app, const char *session_file)
                  "sessions/default.json");
     }
 
-    /* ------------------------------------------------------------------ */
-    /* 10. Cargar sesion previa (si existe)                                */
-    /* ------------------------------------------------------------------ */
-    /* session_load devuelve -1 si el archivo no existe; ignoramos el error:
-     * es el caso normal de primer arranque. Si existe y es valido, restaura
-     * input_str, progress, loaded_phi_ops, loaded_log_x y, si hay
-     * checkpoint en el JSON, tambien gourdon_checkpoint_set_resume/live y
-     * loaded_resumable=1. */
     session_load(app, app->session_file);
-
     return 0;
 }
 
-/* ============================================================================
- *  app_run
- * ============================================================================
- */
 void app_run(AppState *app)
 {
     if (!app) return;
@@ -234,7 +172,6 @@ void app_run(AppState *app)
     while (atomic_load(&app->running)) {
         ui_handle_events(app);
 
-        /* Timing: dt desde el frame anterior, cap a 1s por si hubo suspend */
         Uint32 now = SDL_GetTicks();
         double dt = (double)(now - app->last_tick_ms) / 1000.0;
         app->last_tick_ms = now;
@@ -246,7 +183,6 @@ void app_run(AppState *app)
         if (is_calc && !is_paused) {
             app->elapsed_sec += dt;
 
-            /* Backup horario */
             if (app->elapsed_sec >= app->last_backup_sec + 3600.0) {
                 do_hourly_backup(app);
                 app->last_backup_sec =
@@ -259,10 +195,6 @@ void app_run(AppState *app)
     }
 }
 
-/* ============================================================================
- *  app_shutdown
- * ============================================================================
- */
 void app_shutdown(AppState *app)
 {
     if (!app) return;
@@ -277,10 +209,6 @@ void app_shutdown(AppState *app)
     SDL_Quit();
 }
 
-/* ============================================================================
- *  Helpers de resultado / estado
- * ============================================================================
- */
 void app_set_result(AppState *app, const char *result_str, const char *x_str)
 {
     if (!app || !result_str) return;
@@ -321,4 +249,70 @@ void app_set_status_timed(AppState *app, const char *msg, Uint32 duration_ms)
         app->status_str[0]    = '\0';
         app->status_expire_ms = 0;
     }
+}
+
+/* Create and reserve a unique session file before changing active state.
+ * "wx" uses exclusive creation, so even two starts in one second cannot
+ * silently replace an existing file. */
+static int reserve_new_session_path(const AppState *app, char *out, size_t out_size)
+{
+    char dir[APP_SESSION_PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", app->session_file);
+    char *slash = strrchr(dir, '/');
+    if (slash) *slash = '\0';
+    else snprintf(dir, sizeof(dir), "sessions");
+
+    if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+        LOG_WARN("No se pudo crear el directorio de sesiones: %s", dir);
+        return -1;
+    }
+    time_t now = time(NULL);
+    struct tm tm;
+    if (!localtime_r(&now, &tm)) return -1;
+    char ts[32];
+    if (!strftime(ts, sizeof(ts), "%Y%m%d-%H%M%S", &tm)) return -1;
+
+    for (int seq = 0; seq < 10000; ++seq) {
+        int n = snprintf(out, out_size, "%s/session-%s-%04d.json", dir, ts, seq);
+        if (n < 0 || (size_t)n >= out_size) return -1;
+        FILE *f = fopen(out, "wx");
+        if (f) {
+            int ok = fputs("{\"x\":\"\",\"progress\":0}\n", f) != EOF;
+            if (fclose(f) != 0) ok = 0;
+            if (!ok) { remove(out); return -1; }
+            return 0;
+        }
+        if (errno != EEXIST) {
+            LOG_WARN("No se pudo reservar la sesion: %s", out);
+            return -1;
+        }
+    }
+    return -1;
+}
+
+void app_reset_for_new_session(AppState *app)
+{
+    if (!app) return;
+    char new_path[APP_SESSION_PATH_MAX];
+    if (reserve_new_session_path(app, new_path, sizeof(new_path)) != 0) {
+        app_set_status_timed(app, "No se pudo crear una sesion nueva", 3500);
+        return; /* Do not risk overwriting the current session. */
+    }
+
+    app->input_str[0] = '\0';
+    app_clear_result(app);
+    app->progress = 0.0;
+    app->elapsed_sec = 0.0;
+    app->last_backup_sec = 0.0;
+    app->loaded_phi_ops = 0;
+    app->loaded_log_x = 0.0;
+    app->loaded_resumable = 0;
+    app->pending_load = 0;
+    app->pending_new = 0;
+    gourdon_checkpoint_clear_resume();
+    gourdon_phi_checkpoint_clear_resume();
+    gourdon_checkpoint_clear_live();
+    gourdon_phi_checkpoint_clear_live();
+    snprintf(app->session_file, sizeof(app->session_file), "%s", new_path);
+    app->tab = 0;
 }

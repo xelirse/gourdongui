@@ -4,12 +4,25 @@
 #include "util/logger.h"
 
 #include <SDL2/SDL.h>
+#include <dirent.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static GourdonPhiCheckpoint s_phi_buf;
+/* Only persist a result that belongs to the currently selected x. */
+static int valid_decimal_result(const char *value)
+{
+    if (!value || !value[0]) return 0;
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
+        if (*p < '0' || *p > '9') return 0;
+    }
+    return 1;
+}
+
 
 /* Estimacion PNT de progress a partir de (x, i) del checkpoint.
  * Solo para mostrar algo razonable mientras se hace el setup al reanudar
@@ -30,6 +43,30 @@ static double estimate_progress_pnt(uint64_t x, uint64_t i)
     return 0.20 + 0.80 * frac;
 }
 
+static double clamp01(double v)
+{
+    if (v < 0.0) return 0.0;
+    if (v > 1.0) return 1.0;
+    return v;
+}
+
+static void ensure_parent_dir(const char *path)
+{
+    if (!path || !path[0]) return;
+
+    char dir[APP_SESSION_PATH_MAX];
+    int n = snprintf(dir, sizeof(dir), "%s", path);
+    if (n < 0 || (size_t)n >= sizeof(dir)) return;
+
+    char *sl = strrchr(dir, '/');
+    if (!sl || sl == dir) return;
+    *sl = '\0';
+
+    if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+        LOG_WARN("session_save: mkdir(%s) fallo: %s", dir, strerror(errno));
+    }
+}
+
 int session_save(AppState *app, const char *path)
 {
     if (!app || !path || !path[0]) return -1;
@@ -45,6 +82,17 @@ int session_save(AppState *app, const char *path)
 
     cJSON_AddStringToObject(root, "x", app->input_str);
     cJSON_AddNumberToObject(root, "progress", app->progress);
+    /* A progress value of 1 alone is not proof of an exact result. */
+    int has_completed_result =
+        atomic_load_explicit(&app->has_result, memory_order_acquire) &&
+        app->input_str[0] &&
+        strcmp(app->result_x, app->input_str) == 0 &&
+        valid_decimal_result(app->result_str);
+    if (has_completed_result) {
+        cJSON_AddBoolToObject(root, "completed", 1);
+        cJSON_AddStringToObject(root, "result", app->result_str);
+    }
+
 
     {
         char opsbuf[32];
@@ -155,8 +203,14 @@ int session_save(AppState *app, const char *path)
         }
     }
 
-    char tmp_path[APP_SESSION_PATH_MAX + 8];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+    ensure_parent_dir(path);
+
+    char tmp_path[APP_SESSION_PATH_MAX + 16];
+    int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+    if (tn < 0 || (size_t)tn >= sizeof(tmp_path)) {
+        cJSON_Delete(root);
+        return -1;
+    }
 
     FILE *f = fopen(tmp_path, "w");
     if (!f) {
@@ -226,12 +280,20 @@ int session_load(AppState *app, const char *path)
         snprintf(app->input_str, APP_INPUT_MAX, "%s", xj->valuestring);
     }
 
+    /* Old sessions have no result. Clear any previous displayed result. */
+    app_clear_result(app);
+    cJSON *completed_j = cJSON_GetObjectItem(root, "completed");
+    cJSON *result_j = cJSON_GetObjectItem(root, "result");
+    if (completed_j && cJSON_IsTrue(completed_j) &&
+        result_j && cJSON_IsString(result_j) && result_j->valuestring &&
+        strlen(result_j->valuestring) < APP_RESULT_MAX &&
+        valid_decimal_result(result_j->valuestring) &&
+        app->input_str[0]) {
+        app_set_result(app, result_j->valuestring, app->input_str);
+    }
     cJSON *pj = cJSON_GetObjectItem(root, "progress");
     if (pj && cJSON_IsNumber(pj)) {
-        double p = pj->valuedouble;
-        if (p < 0.0) p = 0.0;
-        if (p > 1.0) p = 1.0;
-        app->progress = p;
+        app->progress = clamp01(pj->valuedouble);
     }
 
     cJSON *opsj = cJSON_GetObjectItem(root, "phi_ops");
@@ -284,7 +346,7 @@ int session_load(AppState *app, const char *path)
             if (co && cJSON_IsString(co) && co->valuestring)
                 cp.phi_ops = strtoull(co->valuestring, NULL, 10);
             if (cpr && cJSON_IsNumber(cpr)) {
-                cp.progress = cpr->valuedouble;
+                cp.progress = clamp01(cpr->valuedouble);
                 loop_cp_has_progress = 1;
                 loop_cp_progress = cp.progress;
             }
@@ -367,32 +429,19 @@ int session_load(AppState *app, const char *path)
 
     app->loaded_resumable = (has_loop_cp || has_phi_cp) ? 1 : 0;
 
-    /* Priorizar el progress del checkpoint si esta disponible; si no,
-     * si el top-level progress es 1.0 (bug viejo), estimar con PNT. */
     if (has_loop_cp) {
         if (loop_cp_has_progress) {
             app->progress = loop_cp_progress;
         } else if (app->progress >= 0.999) {
-            app->progress = estimate_progress_pnt(
-                strtoull(app->input_str, NULL, 10),
-                0); /* placeholder */
-            /* Necesitamos i; lo tenemos en cp.x? No, en cp.i. Lo guardamos
-             * en loop_cp_progress via parseo: */
+            cJSON *ci = cJSON_GetObjectItem(cpj, "i");
+            uint64_t icp = 0;
+            if (ci && cJSON_IsString(ci) && ci->valuestring)
+                icp = strtoull(ci->valuestring, NULL, 10);
+            uint64_t xcp = strtoull(app->input_str, NULL, 10);
+            app->progress = estimate_progress_pnt(xcp, icp);
+            LOG_INFO("session_load: progress=1 sospechoso; estimado PNT -> %.5f",
+                     app->progress);
         }
-    }
-
-    /* Mejor: aplicar la estimacion usando el cp.i que ya parseamos. */
-    if (has_loop_cp && !loop_cp_has_progress && app->progress >= 0.999) {
-        /* Recuperar i del checkpoint (ya lo tenemos en cp local, pero
-         * salio de scope; volvemos a leer del JSON). */
-        cJSON *ci = cJSON_GetObjectItem(cpj, "i");
-        uint64_t icp = 0;
-        if (ci && cJSON_IsString(ci) && ci->valuestring)
-            icp = strtoull(ci->valuestring, NULL, 10);
-        uint64_t xcp = strtoull(app->input_str, NULL, 10);
-        app->progress = estimate_progress_pnt(xcp, icp);
-        LOG_INFO("session_load: progress=1 sospechoso; estimado PNT -> %.5f",
-                 app->progress);
     }
 
     LOG_INFO("session_load: has_loop_cp=%d has_phi_cp=%d resumable=%d progress=%.5f",
@@ -400,4 +449,107 @@ int session_load(AppState *app, const char *path)
 
     cJSON_Delete(root);
     return 0;
+}
+
+/* ============================================================================
+ *  session_list_dir
+ * ============================================================================
+ */
+int session_list_dir(const char *dir, SessionEntry *out, int max)
+{
+    if (!dir || !out || max <= 0) return 0;
+
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+
+    int n = 0;
+    struct dirent *de;
+
+    while ((de = readdir(d)) != NULL && n < max) {
+        if (de->d_name[0] == '.') continue;
+        size_t len = strlen(de->d_name);
+        if (len < 5) continue;
+        if (strcmp(de->d_name + len - 5, ".json") != 0) continue;
+
+        char path[APP_SESSION_PATH_MAX];
+        int pn = snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        if (pn < 0 || (size_t)pn >= sizeof(path)) continue;
+
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        if (!S_ISREG(st.st_mode)) continue;
+
+        SessionEntry *e = &out[n];
+        memset(e, 0, sizeof(*e));
+        snprintf(e->name, sizeof(e->name), "%s", de->d_name);
+        snprintf(e->path, sizeof(e->path), "%s", path);
+        e->mtime = st.st_mtime;
+        e->size  = (long)st.st_size;
+
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (fseek(f, 0, SEEK_END) != 0) { fclose(f); continue; }
+        long sz = ftell(f);
+        if (sz <= 0 || sz > 4 * 1024 * 1024) { fclose(f); continue; }
+        rewind(f);
+        char *buf = malloc((size_t)sz + 1);
+        if (!buf) { fclose(f); continue; }
+        size_t rd = fread(buf, 1, (size_t)sz, f);
+        fclose(f);
+        buf[rd] = '\0';
+
+        cJSON *root = cJSON_Parse(buf);
+        free(buf);
+        if (!root) continue;
+
+        cJSON *xj = cJSON_GetObjectItem(root, "x");
+        if (xj && cJSON_IsString(xj) && xj->valuestring)
+            snprintf(e->x, sizeof(e->x), "%s", xj->valuestring);
+
+        cJSON *pj = cJSON_GetObjectItem(root, "progress");
+        if (pj && cJSON_IsNumber(pj)) e->progress = clamp01(pj->valuedouble);
+
+        cJSON *ej = cJSON_GetObjectItem(root, "elapsed_sec");
+        if (ej && cJSON_IsNumber(ej)) e->elapsed_sec = ej->valuedouble;
+
+        int has_cp = 0;
+        cJSON *cpj = cJSON_GetObjectItem(root, "checkpoint");
+        if (cpj && cJSON_IsObject(cpj)) {
+            cJSON *v = cJSON_GetObjectItem(cpj, "valid");
+            if (v && cJSON_IsNumber(v) && v->valuedouble != 0) has_cp = 1;
+        }
+        cJSON *pcpj = cJSON_GetObjectItem(root, "phi_checkpoint");
+        if (pcpj && cJSON_IsObject(pcpj)) {
+            cJSON *v = cJSON_GetObjectItem(pcpj, "valid");
+            if (v && cJSON_IsNumber(v) && v->valuedouble != 0) has_cp = 1;
+        }
+        e->resumable = has_cp;
+
+        cJSON_Delete(root);
+        n++;
+    }
+    closedir(d);
+
+    /* insertion sort por mtime descendente */
+    for (int i = 1; i < n; ++i) {
+        SessionEntry key = out[i];
+        int j = i - 1;
+        while (j >= 0 && out[j].mtime < key.mtime) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = key;
+    }
+
+    return n;
+}
+
+/* ============================================================================
+ *  session_delete_file
+ * ============================================================================
+ */
+int session_delete_file(const char *path)
+{
+    if (!path || !path[0]) return -1;
+    return remove(path) == 0 ? 0 : -1;
 }

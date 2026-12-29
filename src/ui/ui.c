@@ -1,30 +1,15 @@
-/* ============================================================================
- *  src/ui/ui.c
- *  ---------------------------------------------------------------------------
- *  Bucle de eventos y render de la UI.
- *
- *    - ui_handle_events(): procesa SDL_QUIT, teclas globales
- *                          (Enter, Space, S, L), carga pendiente tras cancelar,
- *                          y delega el resto a input_field.
- *    - ui_render():        limpia framebuffer y dibuja input, progreso,
- *                          resultado/status y pie con atajos.
- *
- *  El calculo se ejecuta en un hilo separado (calc_thread_fn) para que la UI
- *  siga respondiendo. Los flags atomicos de AppState coordinan pausa /
- *  reanudacion / cancelacion.
- * ============================================================================
- */
-
 #include "ui.h"
 #include "input_field.h"
 #include "progress_bar.h"
 #include "button.h"
+#include "sessions_tab.h"
 
 #include "app.h"
 #include "session/session.h"
 #include "core/gourdon.h"
 
 #include <SDL2/SDL.h>
+#include <SDL2/SDL_ttf.h>
 #include <gmp.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -33,13 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ============================================================================
- *  Hilo de calculo
- * ============================================================================
- *  Ejecuta gourdon_pi_bigint con la copia local de x, guarda el resultado en
- *  AppState con app_set_result() y marca calculating=false al terminar.
- * ============================================================================
- */
 typedef struct CalcThreadArgs {
     AppState *app;
     char      x_str[APP_INPUT_MAX];
@@ -63,8 +41,12 @@ static void *calc_thread_fn(void *arg)
         char buf[APP_RESULT_MAX];
         mpz_get_str(buf, 10, result);
         app_set_result(app, buf, a->x_str);
+        /* Save the exact result as soon as calculation succeeds. */
+        if (session_save(app, app->session_file) != 0 &&
+            atomic_load(&app->running)) {
+            app_set_status_timed(app, "Error al guardar resultado", 3500);
+        }
     } else if (atomic_load(&app->running)) {
-        /* Cancelado por el usuario (no por cierre de la app). */
         app_set_status_timed(app, "Calculo cancelado", 2500);
         app->progress = 0.0;
     }
@@ -78,14 +60,6 @@ static void *calc_thread_fn(void *arg)
 
 /* ============================================================================
  *  start_calculation
- *  ---------------------------------------------------------------------------
- *  Logica comun a Enter y Space (cuando loaded_resumable).
- *
- *  - Valida x.
- *  - Detecta si hay checkpoint valido para esta x -> is_resume.
- *  - Limpia el estado de display.
- *  - Si NO es resume, resetea elapsed_sec y last_backup_sec.
- *  - NO limpia checkpoints de gourdon (los consume el hilo).
  * ============================================================================
  */
 static int start_calculation(AppState *app)
@@ -99,7 +73,6 @@ static int start_calculation(AppState *app)
         return -1;
     }
 
-    /* Determinar si es resume: hay checkpoint valido para esta x? */
     int is_resume = 0;
     {
         mpz_t x_tmp;
@@ -108,19 +81,25 @@ static int start_calculation(AppState *app)
         mpz_clear(x_tmp);
     }
 
+    if (!is_resume) {
+        /* A fresh calculation always owns a new session file. Preserve x
+         * across the reset, which also clears obsolete checkpoints. */
+        char requested_x[APP_INPUT_MAX];
+        char previous_path[APP_SESSION_PATH_MAX];
+        snprintf(requested_x, sizeof(requested_x), "%s", app->input_str);
+        snprintf(previous_path, sizeof(previous_path), "%s", app->session_file);
+        app_reset_for_new_session(app);
+        if (strcmp(previous_path, app->session_file) == 0) {
+            /* File reservation failed; never overwrite the old session. */
+            snprintf(app->input_str, sizeof(app->input_str), "%s", requested_x);
+            return -1;
+        }
+        snprintf(app->input_str, sizeof(app->input_str), "%s", requested_x);
+    }
+
     app_set_status(app, NULL);
     app_clear_result(app);
 
-    /* NO resetear app->progress aqui: si es resume, queremos que la barra
-     * arranque en el valor restaurado por session_load; si no es resume,
-     * se resetea abajo. */
-    if (!is_resume) {
-        app->progress        = 0.0;
-        app->elapsed_sec     = 0.0;
-        app->last_backup_sec = 0.0;
-    }
-
-    /* Limpiar los valores de display de sesion cargada. */
     app->loaded_phi_ops   = 0;
     app->loaded_log_x     = 0.0;
     app->loaded_resumable = 0;
@@ -154,6 +133,56 @@ static int start_calculation(AppState *app)
 }
 
 /* ============================================================================
+ *  Barra de pestanas
+ * ============================================================================
+ */
+static SDL_Rect tab_rect(int i)
+{
+    if (i == 0) return (SDL_Rect){50, 10, 140, 30};
+    return              (SDL_Rect){200, 10, 140, 30};
+}
+
+static void render_tabs(AppState *app)
+{
+    if (!app || !app->renderer) return;
+
+    SDL_Color white = {255, 255, 255, 255};
+    const char *labels[2] = {"Calculadora", "Sesiones"};
+
+    for (int i = 0; i < 2; ++i) {
+        SDL_Rect rc = tab_rect(i);
+
+        if (app->tab == i)
+            SDL_SetRenderDrawColor(app->renderer, 80, 120, 180, 255);
+        else
+            SDL_SetRenderDrawColor(app->renderer, 50, 50, 50, 255);
+        SDL_RenderFillRect(app->renderer, &rc);
+
+        SDL_SetRenderDrawColor(app->renderer, 150, 150, 150, 255);
+        SDL_RenderDrawRect(app->renderer, &rc);
+
+        if (app->font) {
+            SDL_Surface *s = TTF_RenderUTF8_Blended(
+                app->font, labels[i], white);
+            if (s) {
+                SDL_Texture *t = SDL_CreateTextureFromSurface(
+                    app->renderer, s);
+                if (t) {
+                    SDL_Rect dst = {
+                        rc.x + (rc.w - s->w) / 2,
+                        rc.y + (rc.h - s->h) / 2,
+                        s->w, s->h
+                    };
+                    SDL_RenderCopy(app->renderer, t, NULL, &dst);
+                    SDL_DestroyTexture(t);
+                }
+                SDL_FreeSurface(s);
+            }
+        }
+    }
+}
+
+/* ============================================================================
  *  ui_handle_events
  * ============================================================================
  */
@@ -161,13 +190,10 @@ void ui_handle_events(AppState *app)
 {
     if (!app) return;
 
-    /* Carga pendiente: se ejecuta cuando el hilo de calculo ya termino. */
+    /* Carga pendiente: tras cancelar un calculo con L o Cargar */
     if (app->pending_load && !atomic_load(&app->calculating)) {
         app->pending_load = 0;
         if (session_load(app, app->session_file) == 0) {
-            app_clear_result(app);
-            /* NO resetear app->progress: session_load ya restauro el valor
-             * guardado (clampeado a [0,1]). */
             if (app->loaded_resumable)
                 app_set_status_timed(app,
                     "Sesion cargada (reanudable): Enter o Space", 3500);
@@ -179,6 +205,13 @@ void ui_handle_events(AppState *app)
         }
     }
 
+    /* Nueva sesion pendiente: tras cancelar un calculo con N */
+    if (app->pending_new && !atomic_load(&app->calculating)) {
+        app->pending_new = 0;
+        app_reset_for_new_session(app);
+        app_set_status_timed(app, "Nueva sesion creada", 2500);
+    }
+
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) {
@@ -188,21 +221,53 @@ void ui_handle_events(AppState *app)
             continue;
         }
 
+        /* Clic en la barra de pestanas */
+        if (e.type == SDL_MOUSEBUTTONDOWN &&
+            e.button.button == SDL_BUTTON_LEFT) {
+            int mx = e.button.x, my = e.button.y;
+            int tab_clicked = 0;
+            for (int i = 0; i < 2; ++i) {
+                SDL_Rect rc = tab_rect(i);
+                if (mx >= rc.x && mx < rc.x + rc.w &&
+                    my >= rc.y && my < rc.y + rc.h) {
+                    if (app->tab != i) {
+                        app->tab = i;
+                        if (i == 1) sessions_tab_enter(app);
+                    }
+                    tab_clicked = 1;
+                    break;
+                }
+            }
+            if (tab_clicked) continue;
+        }
+
+        /* Tecla Tab: alternar pestana (global) */
+        if (e.type == SDL_KEYDOWN &&
+            e.key.keysym.sym == SDLK_TAB) {
+            app->tab = (app->tab == 0) ? 1 : 0;
+            if (app->tab == 1) sessions_tab_enter(app);
+            continue;
+        }
+
+        /* Ruteo por pestana */
+        if (app->tab == 1) {
+            sessions_tab_handle_event(app, &e);
+            continue;
+        }
+
+        /* Pestana 0: calculadora */
         if (e.type == SDL_KEYDOWN) {
             SDL_Keycode k = e.key.keysym.sym;
 
             switch (k) {
                 case SDLK_SPACE:
                     if (atomic_load(&app->calculating)) {
-                        /* Pausa / reanuda el calculo en curso. */
                         bool was_paused = atomic_load(&app->paused);
                         atomic_store(&app->paused, !was_paused);
                         app_set_status_timed(app,
                             was_paused ? "Reanudando..." : "Pausado",
                             1500);
                     } else if (app->loaded_resumable) {
-                        /* Sesion cargada reanudable: Space arranca el
-                         * calculo, que consumira el checkpoint. */
                         start_calculation(app);
                     }
                     break;
@@ -211,10 +276,8 @@ void ui_handle_events(AppState *app)
                     if (session_save(app, app->session_file) == 0) {
                         GourdonCheckpoint cp;
                         gourdon_checkpoint_get(&cp);
-
                         static GourdonPhiCheckpoint pcp;
                         gourdon_phi_checkpoint_get(&pcp);
-
                         if (cp.valid && pcp.valid)
                             app_set_status_timed(app,
                                 "Sesion guardada (loop+phi)", 2500);
@@ -244,9 +307,6 @@ void ui_handle_events(AppState *app)
                         break;
                     }
                     if (session_load(app, app->session_file) == 0) {
-                        app_clear_result(app);
-                        /* NO resetear app->progress: session_load ya restauro
-                         * el valor guardado. */
                         if (app->loaded_resumable)
                             app_set_status_timed(app,
                                 "Sesion cargada (reanudable): Enter o Space",
@@ -284,10 +344,16 @@ void ui_render(AppState *app)
     SDL_SetRenderDrawColor(app->renderer, 30, 30, 30, 255);
     SDL_RenderClear(app->renderer);
 
-    input_field_render(app);
-    progress_bar_render(app);
-    button_render(app,
-        "Enter/Space: iniciar | Space: pausa | S: guardar | L: cargar");
+    render_tabs(app);
+
+    if (app->tab == 0) {
+        input_field_render(app);
+        progress_bar_render(app);
+        button_render(app,
+            "Enter/Space: iniciar | Space: pausa | S: guardar | L: cargar | Tab: sesiones");
+    } else {
+        sessions_tab_render(app);
+    }
 
     SDL_RenderPresent(app->renderer);
 }
